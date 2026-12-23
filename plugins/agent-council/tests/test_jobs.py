@@ -103,7 +103,8 @@ print(json.dumps(submit(Path(sys.argv[1]), ['delayed', '공녀'], sys.stdin.buff
         record = self.wait_terminal(job_id)
         self.assertEqual(record["status"], "completed")
         result = jobs.manage(self.root, "result", job_id)["result"]
-        self.assertEqual(Path(result["root"]), self.root)
+        # Windows runners may expose the same temp root via an 8.3 alias.
+        self.assertTrue(self.root.samefile(result["root"]))
         self.assertEqual(result["argv"], ["delayed", "공녀"])
         self.assertEqual(result["digest"], hashlib.sha256(data).hexdigest())
         for path in (self.store / job_id).iterdir():
@@ -129,6 +130,8 @@ print(json.dumps(submit(Path(sys.argv[1]), ['delayed', '공녀'], sys.stdin.buff
         self.assertTrue(jobs.manage(self.root, "cancel", job_id)["cancel_requested"])
         self.assertEqual(self.wait_terminal(job_id)["status"], "cancelled")
         self.assertEqual(jobs.manage(self.root, "result", job_id)["result"]["error"]["code"], "cancelled")
+        # Terminal status must mean the project can immediately be moved.
+        self.root.rename(self.root.with_name("finished-project"))
 
     def test_worker_exit_and_expiry(self):
         job_id = jobs.submit(self.root, ["exit"], b"")["job_id"]

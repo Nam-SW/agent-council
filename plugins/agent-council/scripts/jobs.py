@@ -270,6 +270,10 @@ def _worker(job_id, stream):
             result = _error("timeout", "Background job timed out.", "timed_out")
         except Exception:
             result = _error("worker_failed", "Background worker could not complete the job.")
+        if os.name == "nt":
+            # The one-shot worker must release its Windows cwd handle before
+            # reporting completion, even if a cancelled task is still unwinding.
+            os.chdir(sys.base_prefix)
         _finish(job, record, result)
 
 
