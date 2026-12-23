@@ -1,0 +1,51 @@
+"""Exercise the unpacked runner without installation, network or native model calls."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from zipfile import ZipFile
+
+from tools.package import build
+
+
+class DistributionTests(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        base = Path(temp).resolve()
+        self.env = dict(os.environ, HOME=str(base), USERPROFILE=str(base), PATH=str(base),
+                        PYTHONDONTWRITEBYTECODE="1", AGENT_COUNCIL_DEPTH="0")
+        with ZipFile(build(base)) as archive:
+            self.assertFalse(any("__pycache__" in path for path in archive.namelist()))
+            archive.extractall(base)
+        store = json.loads((base / ".agents/plugins/marketplace.json").read_text("utf-8"))
+        self.plugin = base / store["plugins"][0]["source"]["path"]
+        self.cwd = base / "project"
+        self.cwd.mkdir()
+
+    def invoke(self, *args):
+        result = subprocess.run(
+            [sys.executable, str(self.plugin / "scripts/main.py"), *args], input=b"test",
+            cwd=self.cwd, env=self.env, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def test_portable_layout_and_policy(self):
+        self.assertEqual(json.loads((self.plugin / "plugin.json").read_text("utf-8"))["name"], "agent-council")
+        self.assertEqual({p.parent.name for p in self.plugin.glob("skills/*/SKILL.md")},
+                         {"council", "antigravity", "claude-code"})
+        self.assertFalse(self.invoke("policy", "show")["policy"]["autonomous"])
+
+    def test_real_worker_with_missing_native_cli(self):
+        queued = self.invoke("ask", "--agent", "claude", "--trigger", "explicit", "--background")
+        for _ in range(30):
+            status = self.invoke("status", queued["job_id"])
+            if status["status"] not in ("queued", "running"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(status["status"], "blocked")
+        result = self.invoke("result", queued["job_id"])["result"]
+        self.assertEqual(result["error"]["code"], "not_found")

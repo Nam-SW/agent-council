@@ -1,0 +1,260 @@
+"""Project-scoped session metadata and process-safe native session locks."""
+
+from contextlib import contextmanager, ExitStack
+from hashlib import sha256
+import os
+from pathlib import Path
+import sqlite3
+import time
+
+from scripts.errors import CouncilError
+
+
+AGENTS = {"claude", "antigravity"}
+
+
+def home() -> Path:
+    return Path.home() / ".agent-council"
+
+
+@contextmanager
+def database():
+    """Open the local database and close the connection on every exit."""
+    try:
+        directory = home()
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        connection = sqlite3.connect(directory / "state.sqlite3", timeout=10)
+    except (OSError, sqlite3.Error) as exc:
+        raise CouncilError("state_error", "Could not open the local council database.") from exc
+    try:
+        connection.row_factory = sqlite3.Row
+        with connection:
+            yield connection
+    except sqlite3.Error as exc:
+        raise CouncilError("state_error", "Local council database operation failed.") from exc
+    finally:
+        connection.close()
+
+
+def _identity(agent: str, session_id: str, native: bool = False) -> None:
+    if agent not in AGENTS:
+        raise CouncilError("invalid_input", "Unknown session agent.")
+    if not isinstance(session_id, str) or not session_id.strip() or (session_id == "*" and not native):
+        raise CouncilError("invalid_input", "Invalid session ID.")
+
+
+@contextmanager
+def _windows_lock(file, exclusive):
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t),
+            ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD),
+            ("hEvent", wintypes.HANDLE),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    lock = kernel.LockFileEx
+    lock.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                     wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(Overlapped)]
+    lock.restype = wintypes.BOOL
+    unlock = kernel.UnlockFileEx
+    unlock.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
+                       wintypes.DWORD, ctypes.POINTER(Overlapped)]
+    unlock.restype = wintypes.BOOL
+    handle = msvcrt.get_osfhandle(file.fileno())
+    overlapped = Overlapped()
+    flags = 1 | (2 if exclusive else 0)  # FAIL_IMMEDIATELY, EXCLUSIVE_LOCK
+    if not lock(handle, flags, 0, 1, 0, ctypes.byref(overlapped)):
+        error = ctypes.get_last_error()
+        if error == 33:  # ERROR_LOCK_VIOLATION
+            raise CouncilError("session_busy", "The native session is in use.")
+        raise ctypes.WinError(error)
+    try:
+        yield
+    finally:
+        unlock(handle, 0, 1, 0, ctypes.byref(overlapped))
+
+
+@contextmanager
+def _unix_lock(file, exclusive):
+    import fcntl
+
+    flags = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+    try:
+        fcntl.flock(file.fileno(), flags | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise CouncilError("session_busy", "The native session is in use.") from exc
+    try:
+        yield
+    finally:
+        fcntl.flock(file.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def _file_lock(name, *, exclusive):
+    # Never unlink these empty files: another process could still have them open.
+    # Kernel-held locks disappear even if a process is terminated unexpectedly.
+    with ExitStack() as stack:
+        try:
+            directory = home() / "locks"
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            file = stack.enter_context((directory / name).open("a+b"))
+            native_lock = _windows_lock if os.name == "nt" else _unix_lock
+            stack.enter_context(native_lock(file, exclusive))
+        except OSError as exc:
+            raise CouncilError("state_error", "Could not access the local session lock.") from exc
+        yield
+
+
+class State:
+    def __init__(self, root: Path):
+        self.workspace = str(root.resolve(strict=True))
+        with database() as connection:
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS sessions (
+                    agent TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    model TEXT,
+                    title TEXT,
+                    council_id TEXT,
+                    mode TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (agent, session_id)
+                );
+                CREATE INDEX IF NOT EXISTS sessions_workspace
+                    ON sessions (workspace, agent, council_id, updated_at);
+                CREATE TABLE IF NOT EXISTS runs (
+                    id INTEGER PRIMARY KEY,
+                    workspace TEXT NOT NULL,
+                    agent TEXT NOT NULL,
+                    session_id TEXT,
+                    model TEXT,
+                    title TEXT,
+                    council_id TEXT,
+                    task_id TEXT,
+                    run_id TEXT,
+                    mode TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    error_code TEXT,
+                    duration_ms INTEGER,
+                    created_at INTEGER NOT NULL,
+                    UNIQUE (workspace, run_id)
+                );
+                CREATE INDEX IF NOT EXISTS runs_workspace
+                    ON runs (workspace, agent, session_id, council_id, created_at);
+            """)
+
+    def _find(self, connection, agent, session_id):
+        row = connection.execute(
+            "SELECT * FROM sessions WHERE agent = ? AND session_id = ?", (agent, session_id)
+        ).fetchone()
+        if row is not None and row["workspace"] != self.workspace:
+            raise CouncilError("session_workspace_mismatch",
+                               "The native session belongs to another workspace.")
+        return dict(row) if row is not None else None
+
+    def ensure_resumable(self, agent, session_id):
+        """Return a known local session, or None for an explicit unregistered ID."""
+        _identity(agent, session_id)
+        with database() as connection:
+            return self._find(connection, agent, session_id)
+
+    def save(self, agent, session_id, *, model=None, title=None, council_id=None, mode="consult"):
+        _identity(agent, session_id)
+        with database() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = self._find(connection, agent, session_id)
+            if (existing and existing["council_id"] is not None
+                    and council_id is not None and existing["council_id"] != council_id):
+                raise CouncilError("session_council_mismatch", "The session belongs to another council.")
+            if council_id is not None:
+                linked = connection.execute("""
+                    SELECT session_id FROM sessions WHERE workspace = ? AND agent = ?
+                        AND council_id = ? AND session_id != ?
+                    """, (self.workspace, agent, council_id, session_id)).fetchone()
+                if linked is not None:
+                    raise CouncilError("session_council_mismatch", "The council already has a session for this agent.")
+            now = time.time_ns()
+            connection.execute("""
+                INSERT INTO sessions (agent, session_id, workspace, model, title, council_id, mode,
+                                      created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (agent, session_id) DO UPDATE SET
+                    model = COALESCE(excluded.model, sessions.model),
+                    title = COALESCE(excluded.title, sessions.title),
+                    council_id = COALESCE(excluded.council_id, sessions.council_id),
+                    mode = excluded.mode,
+                    updated_at = excluded.updated_at
+                """, (agent, session_id, self.workspace, model, title, council_id, mode, now, now))
+
+    def sessions(self, agent=None, query=None, council_id=None):
+        with database() as connection:
+            rows = connection.execute("""
+                SELECT * FROM sessions WHERE workspace = ?
+                    AND (? IS NULL OR agent = ?)
+                    AND (? IS NULL OR council_id = ?)
+                ORDER BY updated_at DESC, rowid DESC
+                """, (self.workspace, agent, agent, council_id, council_id)).fetchall()
+        results = [dict(row) for row in rows]
+        if query:
+            query = query.casefold()
+            fields = ("title", "council_id", "session_id", "model")
+            results = [row for row in results
+                       if any(query in (row[field] or "").casefold() for field in fields)]
+        return results
+
+    def latest(self, agent, council_id=None):
+        sessions = self.sessions(agent, council_id=council_id)
+        return sessions[0]["session_id"] if sessions else None
+
+    def record(self, agent, *, session_id=None, model=None, title=None, council_id=None,
+               task_id=None, run_id=None, mode="consult", status="completed", error_code=None,
+               duration_ms=None):
+        """Save per-call status only. Prompt and response bodies stay with the native CLI."""
+        with database() as connection:
+            connection.execute("""
+                INSERT INTO runs (workspace, agent, session_id, model, title, council_id, task_id,
+                                  run_id, mode, status, error_code, duration_ms, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (workspace, run_id) DO UPDATE SET
+                    session_id = COALESCE(excluded.session_id, runs.session_id),
+                    model = COALESCE(excluded.model, runs.model),
+                    status = excluded.status,
+                    error_code = excluded.error_code,
+                    duration_ms = excluded.duration_ms
+                """, (self.workspace, agent, session_id, model, title, council_id, task_id,
+                      run_id, mode, status, error_code, duration_ms, time.time_ns()))
+
+    def history(self, agent=None, session_id=None, council_id=None):
+        with database() as connection:
+            rows = connection.execute("""
+                SELECT * FROM runs WHERE workspace = ?
+                    AND (? IS NULL OR agent = ?)
+                    AND (? IS NULL OR session_id = ?)
+                    AND (? IS NULL OR council_id = ?)
+                ORDER BY created_at DESC, id DESC
+                """, (self.workspace, agent, agent, session_id, session_id, council_id, council_id))
+            return [dict(row) for row in rows]
+
+    @contextmanager
+    def lock(self, agent, session_id):
+        _identity(agent, session_id, native=True)
+        # A native recent-session call cannot identify its target up front. It
+        # exclusively holds the agent gate; known IDs each hold a shared gate
+        # plus their own exclusive lock. Neither scope depends on the project.
+        with _file_lock(f"{agent}.gate", exclusive=session_id == "*"):
+            if session_id == "*":
+                yield
+            else:
+                digest = sha256(session_id.encode("utf-8")).hexdigest()
+                with _file_lock(f"{agent}-{digest}.lock", exclusive=True):
+                    # The ID may have been linked to another workspace after
+                    # a caller initially resolved its intended target.
+                    self.ensure_resumable(agent, session_id)
+                    yield

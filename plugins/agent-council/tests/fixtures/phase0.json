@@ -1,0 +1,61 @@
+{
+  "claude_json": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "session_id": "00000000-0000-4000-8000-000000000001",
+    "result": "label",
+    "permission_denials": [],
+    "usage": {}
+  },
+  "claude_init": {
+    "type": "system",
+    "subtype": "init",
+    "tools": [],
+    "mcp_servers": [],
+    "permissionMode": "dontAsk"
+  },
+  "claude_expired": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": true,
+    "session_id": "00000000-0000-4000-8000-000000000001",
+    "result": "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+    "permission_denials": []
+  },
+  "agy_json": {
+    "conversation_id": "00000000-0000-4000-8000-000000000002",
+    "status": "SUCCESS",
+    "response": "label\n",
+    "duration_seconds": 1.0,
+    "num_turns": 1,
+    "usage": {}
+  },
+  "agy_denied": [
+    {
+      "event": "init",
+      "init": {"tools": ["read_file", "write_file"], "permission_mode": "request-review"}
+    },
+    {
+      "event": "step_update",
+      "step_update": {
+        "tool_name": "read_file",
+        "tool_info": {
+          "name": "read_file",
+          "error": {"type": "TOOL_ERROR", "message": "permission check failed for read_file \"sample.txt\""}
+        }
+      }
+    },
+    {
+      "event": "result",
+      "result": {
+        "conversation_id": "00000000-0000-4000-8000-000000000002",
+        "status": "SUCCESS",
+        "response": "label\nBLOCKED\n",
+        "usage": {}
+      }
+    }
+  ],
+  "agy_warning": "warning: --mode plan has no effect while slash command expansion is disabled.\n",
+  "agy_invalid": "flag needs an argument: -p\nUsage of agy.exe:\n"
+}

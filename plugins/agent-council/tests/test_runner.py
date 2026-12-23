@@ -1,0 +1,204 @@
+"""Exercise the public dispatcher with actual Git repositories and fake CLI responses."""
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import threading
+import unittest
+from contextlib import chdir, redirect_stdout
+from unittest.mock import patch
+from uuid import uuid4
+
+from scripts import main, session
+
+
+def echo(agent, cwd, prompt, **options):
+    if options["on_event"]:
+        options["on_event"]({"event": "initialized"})
+    return dict(agent=agent, success=True, model=None, status="completed", error=None,
+                session_id=options["session_id"] or str(uuid4()), response=prompt)
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = parent / "repo 한글"
+        self.root.mkdir()
+        self.enterContext(chdir(self.root))
+        self.home = parent / "home"
+        self.home.mkdir()
+        self.enterContext(patch.object(session, "home", return_value=self.home))
+        self.enterContext(patch.object(os, "environ", dict(os.environ, AGENT_COUNCIL_DEPTH="0")))
+        self.invoke = self.enterContext(patch.object(main.agents, "invoke", side_effect=echo))
+        self.git("init", "-q")
+        Path("sample.txt").write_bytes(b"original\n")
+        self.git("add", "sample.txt")
+        self.git("-c", "user.name=Council", "-c", "user.email=qa@example.invalid",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "initial")
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], capture_output=True, check=True).stdout
+
+    def run_cli(self, args, text="test"):
+        return main.execute(args.split(), text.encode())
+
+    def test_explicit_request_required(self):
+        for args in ["ask --agent claude", "ask --agent claude --trigger auto --task-id t",
+                     "continue --agent claude --trigger explicit", "models --agent claude",
+                     "delegate --agent claude --trigger auto --task-id t"]:
+            self.assertFalse(self.run_cli(args)["success"])
+        self.assertFalse(self.run_cli("policy show")["policy"]["autonomous"])
+        self.invoke.assert_not_called()
+
+    def test_recursion(self):
+        with patch.object(os, "environ", dict(os.environ, AGENT_COUNCIL_DEPTH="1")):
+            self.assertEqual(self.run_cli("independent --trigger explicit")["error"]["code"],
+                             "recursion_blocked")
+        self.invoke.assert_not_called()
+
+    def test_concurrency_and_debate(self):
+        barrier = threading.Barrier(2, timeout=5)
+
+        def sync(*args, **kwargs):
+            barrier.wait()
+            return echo(*args, **kwargs)
+
+        self.invoke.side_effect = sync
+        first = self.run_cli("independent --trigger explicit --title payment", "원문")
+        self.assertTrue(first["success"], first)
+        council = first["council_id"]
+        self.assertEqual(len(self.run_cli("sessions --query pay")["items"]), 2)
+        answers = {"claude": "check A", "antigravity": "check B"}
+        second = self.run_cli(f"debate --trigger explicit --council-id {council} --round-number 1",
+                              json.dumps(answers))
+        for agent, text in answers.items():
+            self.assertEqual(first["results"][agent]["response"], "원문")
+            self.assertEqual(second["results"][agent]["response"], text)
+            self.assertEqual(first["results"][agent]["session_id"], second["results"][agent]["session_id"])
+        history = self.run_cli(f"history --council-id {council}")["items"]
+        self.assertEqual(len(history), 4)
+        self.assertNotIn("check A", json.dumps(history))
+
+    def test_native_and_local_recent_differ(self):
+        asked = self.run_cli("ask --trigger explicit --agent claude")
+        self.assertNotEqual(self.invoke.call_args.args[1], self.root)
+        latest = self.run_cli("continue --trigger explicit --agent claude")
+        self.assertEqual(asked["session_id"], latest["session_id"])
+        self.assertFalse(self.invoke.call_args.kwargs["native"])
+        self.run_cli("continue --native --trigger explicit --agent claude")
+        self.assertTrue(self.invoke.call_args.kwargs["native"])
+        self.assertEqual(self.invoke.call_args.args[1], self.root)
+
+    def test_selected_inputs_only(self):
+        Path("extra.txt").write_text("unrelated")
+        result = self.run_cli("review --agent both --trigger explicit --file sample.txt")
+        self.assertTrue(result["success"], result)
+        for call in self.invoke.call_args_list:
+            self.assertNotEqual(call.args[1], self.root)
+            self.assertIn("original", call.args[2])
+            self.assertNotIn("unrelated", call.args[2])
+
+    def test_model_selection_per_agent(self):
+        result = self.run_cli("independent --trigger explicit --claude-model opus --antigravity-model test")
+        self.assertTrue(result["success"])
+        self.assertEqual({call.args[0]: call.kwargs["model"] for call in self.invoke.call_args_list},
+                         {"claude": "opus", "antigravity": "test"})
+
+    def test_partial(self):
+        def partial(agent, *args, **opts):
+            if agent == "claude":
+                raise TimeoutError
+            return echo(agent, *args, **opts)
+        self.invoke.side_effect = partial
+        result = self.run_cli("independent --trigger explicit")
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["results"]["claude"]["status"], "timed_out")
+        self.assertTrue(result["results"]["antigravity"]["success"])
+
+    def test_automatic_budget_and_revoke(self):
+        config = self.home / "policy.toml"
+        config.write_text(f"""[[projects]]
+root = '{self.root.as_posix()}'
+agents = ["claude", "antigravity"]
+autonomous = true
+modes = ["consult"]
+max_calls_per_task = 2
+max_debate_rounds = 0
+""", encoding="utf8")
+        args = "independent --trigger auto --task-id t"
+        first = self.run_cli(args)
+        self.assertTrue(first["success"], first)
+        self.assertEqual(self.run_cli(args)["error"]["code"], "budget_exhausted")
+        config.unlink()
+        self.assertFalse(self.run_cli(args + "2")["success"])
+        self.assertEqual(self.invoke.call_count, 2)
+
+    def test_automatic_rebuttal_cannot_reuse_another_task(self):
+        (self.home / "policy.toml").write_text(f"""[[projects]]
+root = '{self.root.as_posix()}'
+agents = ["claude", "antigravity"]
+autonomous = true
+modes = ["consult"]
+max_calls_per_task = 6
+max_debate_rounds = 2
+""", encoding="utf8")
+        first = self.run_cli("independent --trigger auto --task-id original")
+        cmd = f"debate --trigger auto --council-id {first['council_id']} --round-number 1 --task-id "
+        questions = json.dumps(dict.fromkeys(main.MEMBERS, "recheck"))
+        self.assertEqual(self.run_cli(cmd + "other", questions)["error"]["code"], "policy_denied")
+        self.assertEqual(self.invoke.call_count, 2)
+        self.assertTrue(self.run_cli(cmd + "original", questions)["success"])
+        self.assertFalse(self.run_cli(cmd + "original", questions)["success"])
+        self.assertEqual(self.invoke.call_count, 4)
+
+    def test_progress_and_cancellation(self):
+        with redirect_stdout(io.StringIO()) as stream:
+            result = self.run_cli("ask --agent claude --trigger explicit --stream")
+        self.assertTrue(result["success"])
+        self.assertEqual(json.loads(stream.getvalue())["event"], "progress")
+        cancelled = main.execute("ask --agent claude --trigger explicit".split(), b"test", lambda: True)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(self.invoke.call_count, 1)
+
+    def test_forbidden_paths_before_call(self):
+        for name in ("../anything", ".git/config", "a/../b", "C:/outside", "/outside"):
+            result = self.run_cli("review --agent claude --trigger explicit --file " + name)
+            self.assertFalse(result["success"])
+        self.invoke.assert_not_called()
+
+    def test_two_proposals_in_separate_worktrees(self):
+        paths = {"claude": "sample.txt", "antigravity": "new/test.py"}
+        def propose(agent, *args, **opts):
+            result = echo(agent, *args, **opts)
+            result["response"] = json.dumps({paths[agent]: "proposal"})
+            return result
+        self.invoke.side_effect = propose
+        inputs = {a: {"prompt": "update", "files": [p]} for a, p in paths.items()}
+        result = self.run_cli("delegate --agent both --trigger explicit", json.dumps(inputs))
+        trees = []
+        for agent, record in result["results"].items():
+            if "proposal" in record:
+                tree = Path(record["proposal"]["worktree"])
+                self.addCleanup(self.git, "worktree", "remove", "--force", str(tree))
+                trees.append(tree)
+                self.assertEqual((tree / paths[agent]).read_text(), "proposal")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(len(set(trees)), 2)
+        self.assertEqual(Path("sample.txt").read_bytes(), b"original\n")
+        self.assertFalse(Path("new").exists())
+
+    def test_unsafe_proposal_and_dirty_target(self):
+        args = "delegate --agent claude --file sample.txt --trigger explicit"
+        result = self.run_cli(args)
+        self.assertEqual(result["error"]["code"], "invalid_proposal")
+        Path("sample.txt").write_text("changed")
+        self.assertEqual(self.run_cli(args)["error"]["code"], "dirty_target")
+        self.assertEqual(self.invoke.call_count, 1)
+
+    def test_overlapping_assignments(self):
+        tasks = {a: {"prompt": "x", "files": ["same.py"]} for a in main.MEMBERS}
+        result = self.run_cli("delegate --agent both --trigger explicit", json.dumps(tasks))
+        self.assertFalse(result["success"])
+        self.invoke.assert_not_called()
