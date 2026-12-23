@@ -17,6 +17,7 @@ description: Ask Claude Code, review selected files with Claude, or resume its s
 
 ## Claude Code에 묻기
 
+- 기본 시간 제한은 180초다. 사용자가 시간을 지정하면 초로 환산해 `--claude-timeout`에 1~3600 사이의 정수를 전달한다.
 - 새 질문은 `ask --agent claude --trigger explicit`을 사용한다. 이전 검토와 독립적인 의견을 요청받으면 상대의 답변을 전달하지 않는다.
 - 검토는 `review --agent claude --file src/example.py --trigger explicit`처럼 프로젝트 루트 기준으로 필요한 파일만 지정한다. 민감한 파일은 제외하고 선별한 diff만 표준 입력으로 보낼 수 있다.
 - `sessions --agent claude --query 검색어`로 현재 프로젝트의 기록을 찾는다. `history --agent claude --session-id UUID`는 실행 메타데이터다. 후보가 모호하면 임의로 정하지 않는다.

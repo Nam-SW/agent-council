@@ -27,6 +27,13 @@ class Parser(argparse.ArgumentParser):
         raise CouncilError("invalid_arguments", message)
 
 
+def timeout_seconds(value):
+    seconds = int(value)
+    if not 1 <= seconds <= 3600:
+        raise argparse.ArgumentTypeError("expected 1..3600 seconds")
+    return seconds
+
+
 def arguments(argv):
     cli = Parser(description=__doc__, allow_abbrev=False)
     cmds = cli.add_subparsers(dest="command", required=True)
@@ -69,7 +76,12 @@ def arguments(argv):
             cmd.add_argument("--claude-model")
             cmd.add_argument("--antigravity-model")
         cmd.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"))
-        cmd.add_argument("--timeout", type=int, default=180)
+        cmd.add_argument("--timeout", type=timeout_seconds, metavar="SECONDS",
+                         help="Shared limit per participant (1..3600 seconds).")
+        cmd.add_argument("--claude-timeout", type=timeout_seconds, metavar="SECONDS",
+                         help=f"Override --timeout for Claude Code (default {agents.DEFAULT_TIMEOUTS['claude']}s).")
+        cmd.add_argument("--antigravity-timeout", "--gemini-timeout", type=timeout_seconds, metavar="SECONDS",
+                         help=f"Override --timeout for Antigravity (default {agents.DEFAULT_TIMEOUTS['antigravity']}s).")
         output = cmd.add_mutually_exclusive_group()
         output.add_argument("--background", action="store_true")
         output.add_argument("--stream", action="store_true")
@@ -94,7 +106,9 @@ def validate(args):
         check(args.trigger == "explicit" and args.agent, "Native discovery requires --trigger explicit and --agent.")
     if args.command not in TASKS:
         return
-    check(1 <= args.timeout <= 3600, "--timeout must be in 1..3600 seconds.")
+    for agent in MEMBERS:
+        if getattr(args, agent + "_timeout") is not None:
+            check(args.agent in (agent, "both"), f"--{agent}-timeout requires --agent {agent} or both.")
     check(not args.title or len(args.title) <= 160, "Use a short, non-sensitive title.")
     check(not args.model or (not args.model.startswith("-") and not any(c.isspace() for c in args.model)),
           "Use a model ID.")
@@ -259,7 +273,8 @@ def dispatch(args, root, data, cancelled):
                     agent, cwd, prompts[agent], mode="consult" if mode == "develop" else mode,
                     session_id=sid, native=native and not sid,
                     model=args.model or getattr(args, agent + "_model", None), effort=args.effort,
-                    timeout=args.timeout, cancelled=cancelled,
+                    timeout=getattr(args, agent + "_timeout") or args.timeout or agents.DEFAULT_TIMEOUTS[agent],
+                    cancelled=cancelled,
                     on_event=(lambda event: emit({"event": "progress", **meta, "data": event}))
                     if args.stream else None,
                 )

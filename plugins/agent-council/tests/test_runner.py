@@ -106,6 +106,57 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual({call.args[0]: call.kwargs["model"] for call in self.invoke.call_args_list},
                          {"claude": "opus", "antigravity": "test"})
 
+    def test_timeout_selection_per_agent(self):
+        cases = [
+            ("", {"claude": 180, "antigravity": 300}),
+            ("--timeout 240", {"claude": 240, "antigravity": 240}),
+            ("--claude-timeout 1", {"claude": 1, "antigravity": 300}),
+            ("--gemini-timeout 3600", {"claude": 180, "antigravity": 3600}),
+            ("--timeout 240 --claude-timeout 120 --antigravity-timeout 480",
+             {"claude": 120, "antigravity": 480}),
+            ("--claude-timeout 120 --gemini-timeout 480 --timeout 240",
+             {"claude": 120, "antigravity": 480}),
+        ]
+        for flags, expected in cases:
+            with self.subTest(flags=flags):
+                self.invoke.reset_mock()
+                result = self.run_cli("independent --trigger explicit " + flags)
+                self.assertTrue(result["success"], result)
+                self.assertEqual({call.args[0]: call.kwargs["timeout"] for call in self.invoke.call_args_list},
+                                 expected)
+
+    def test_timeout_selection_single_agent(self):
+        cases = [
+            ("claude", "", 180),
+            ("antigravity", "", 300),
+            ("claude", "--claude-timeout 90 --timeout 240", 90),
+            ("antigravity", "--timeout 240 --antigravity-timeout 420", 420),
+            ("antigravity", "--gemini-timeout 420", 420),
+        ]
+        for agent, flags, expected in cases:
+            with self.subTest(agent=agent, flags=flags):
+                self.invoke.reset_mock()
+                result = self.run_cli(f"ask --agent {agent} --trigger explicit {flags}")
+                self.assertTrue(result["success"], result)
+                self.invoke.assert_called_once()
+                self.assertEqual(self.invoke.call_args.kwargs["timeout"], expected)
+
+    def test_invalid_timeouts_before_call_or_background_submission(self):
+        cases = [("independent", f"{flag} {value}")
+                 for flag in ("--timeout", "--claude-timeout", "--antigravity-timeout", "--gemini-timeout")
+                 for value in ("0", "-1", "3601", "invalid")]
+        cases.extend([("ask --agent claude", "--antigravity-timeout 90"),
+                      ("ask --agent claude", "--gemini-timeout 90"),
+                      ("ask --agent antigravity", "--claude-timeout 90")])
+        with patch.object(main.jobs, "submit") as submit:
+            for command, flags in cases:
+                for output in ("", "--background"):
+                    with self.subTest(command=command, flags=flags, output=output):
+                        result = self.run_cli(f"{command} --trigger explicit {flags} {output}")
+                        self.assertEqual(result["error"]["code"], "invalid_arguments")
+            submit.assert_not_called()
+        self.invoke.assert_not_called()
+
     def test_partial(self):
         def partial(agent, *args, **opts):
             if agent == "claude":

@@ -45,6 +45,16 @@ class NativeTests(unittest.TestCase):
             call = run.call_args
             return result, call.args, call.kwargs
 
+    def test_native_time_limits(self):
+        with patch.object(agents.time, "monotonic", return_value=100):
+            _, _, options = self.invoke("claude", claude_output())
+            self.assertEqual(options["timeout"], 180)
+            for override, expected in (({}, 300), ({"timeout": 420}, 420)):
+                result, (argv, _, _), options = self.invoke("antigravity", agy_output(), **override)
+                self.assertTrue(result["success"], result)
+                self.assertEqual(options["timeout"], expected)
+                self.assertEqual(argv[argv.index("--print-timeout") + 1], f"{expected}s")
+
     def test_claude_stdin_and_tools_disabled(self):
         result, args, _ = self.invoke("claude", claude_output(), mode="review",
                                       session_id=CLAUDE_ID, effort="high", model="sonnet")

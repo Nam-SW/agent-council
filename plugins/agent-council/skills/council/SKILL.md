@@ -19,6 +19,8 @@ description: Coordinate Agent Council in Codex for independent Claude and Gemini
 
 두 모델을 따로 지정할 때는 `--claude-model ID --antigravity-model ID`를 사용한다. 모델이 명시되지 않으면 각 CLI의 기본값을 유지하고 결과의 모델명이 확인되지 않은 경우 단정하지 않는다.
 
+시간 제한은 Claude Code 180초, Antigravity 300초다. 사용자가 한쪽만 바꾸면 해당 옵션만 쓴다. 예를 들어 “제미니만 10분까지 기다려 줘”는 `--gemini-timeout 600`이다. `--claude-timeout`과 `--antigravity-timeout`(별칭 `--gemini-timeout`)은 공통 `--timeout`보다 우선한다. 모든 값은 1~3600초 사이의 정수로 전달한다.
+
 1. `independent --trigger explicit --title "결제 검토"`로 같은 질문을 두 새 세션에 전달한다. 동일한 자료만 제공하고 기존 의견을 섞지 않는다. 코드 검토는 `review --agent both --trigger explicit --file src/a.py`로 파일을 반복 지정하거나 선별한 diff를 표준 입력에 넣는다. 에이전트가 프로젝트 전체를 읽었다고 단정하지 않는다.
 2. `results.claude`와 `results.antigravity`를 따로 확인한다. 일부만 성공하면 그 결과와 실패 이유를 구분한다. Codex가 근거와 재현 조건을 검증한다. 두 답변을 비교하고 권고안을 정리할 때는 모델을 다시 부르지 않는다.
 3. `sessions --query 검색어`로 제목과 협업 ID를 찾는다. 주제가 모호하면 확인한다. 두 대화를 함께 이어갈 때는 `continue --agent both --council-id ID --trigger explicit`을 사용한다. 없는 세션을 임의로 대체하지 않는다.

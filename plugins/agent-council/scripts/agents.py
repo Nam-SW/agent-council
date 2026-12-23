@@ -14,6 +14,7 @@ from .phase0 import COMMON, PROGRAMS, REQUIRED, diagnostic, locate
 from .process import run
 
 
+DEFAULT_TIMEOUTS = {"claude": 180, "antigravity": 300}
 ERRORS = {
     "invalid_argument": "Invalid native invocation arguments.",
     "not_found": "The native CLI was not found on the absolute PATH.",
@@ -422,11 +423,13 @@ def _progress(agent, on_event, requested=None):
 
 
 def invoke(agent, cwd, prompt, *, mode="consult", session_id=None, native=False,
-           model=None, effort=None, timeout=120, on_event=None, cancelled=None):
+           model=None, effort=None, timeout=None, on_event=None, cancelled=None):
     """Send exactly one turn to a selected CLI and return a normalized result."""
     started = time.monotonic()
     result = _result(agent)
     try:
+        if timeout is None and isinstance(agent, str):
+            timeout = DEFAULT_TIMEOUTS.get(agent)
         _validate(agent, prompt, mode, session_id, native, model, effort, timeout)
         if cancelled is not None and cancelled():
             raise InterruptedError
