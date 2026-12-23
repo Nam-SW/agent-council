@@ -44,6 +44,11 @@ CLAUDE_EVENTS = {"system", "assistant", "user", "stream_event", "rate_limit_even
 AGY_EVENTS = {"init", "step_update", "result"}
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/+@\[\]-]{0,255}\Z")
 EFFORT = {"low", "medium", "high", "xhigh", "max"}
+UPDATE_NOTICE = re.compile(
+    r"(?:warning:\s*)?(?:(?:a )?new version is available|update available)"
+    r"(?::?\s+v?\d+(?:\.\d+){1,3}(?:\s*(?:->|→)\s*v?\d+(?:\.\d+){1,3})?)?[.!]?",
+    re.IGNORECASE,
+)
 AGY_DENIALS = ("read_file", "write_file", "command", "unsandboxed", "mcp",
                "read_url", "execute_url", "download_url")
 
@@ -102,10 +107,18 @@ def _reason(text):
     return None
 
 
-def _check_stderr(process):
-    stderr = process.stderr.decode("utf-8", errors="replace").strip()
-    if stderr:
-        raise NativeError(_reason(stderr) or "native_error")
+def _check_stderr(stderr, result):
+    if not stderr:
+        return
+    reason = _reason(stderr)
+    if reason:
+        raise NativeError(reason)
+    # A successful, verified event stream can coexist with an update notice.
+    # Accept only recognized diagnostic lines and expose fixed messages.
+    if all(UPDATE_NOTICE.fullmatch(line.strip()) for line in stderr.splitlines() if line.strip()):
+        result["warnings"].append("A new native CLI version is available.")
+        return
+    raise NativeError("native_error")
 
 
 def _remaining(deadline, maximum=None):
@@ -355,7 +368,7 @@ def _parse(agent, process, result, requested):
     if problem:
         result["response"] = reply
         raise NativeError(problem)
-    _check_stderr(process)
+    _check_stderr(stderr, result)
     result["response"] = reply
     result.update(success=True, status="completed")
 

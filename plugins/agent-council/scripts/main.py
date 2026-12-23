@@ -271,7 +271,16 @@ def dispatch(args, root, data, cancelled):
                         raise InterruptedError
                     if mode == "develop":
                         revision, original = proposals[agent]
-                        result["proposal"] = files.stage(root, revision, original, result["response"])
+                        try:
+                            result["proposal"] = files.stage(root, revision, original, result["response"])
+                        except EXPECTED:
+                            # The native conversation exists even if its proposal cannot be staged.
+                            try:
+                                state.save(agent, returned, model=result.get("model"), title=args.title,
+                                           council_id=council, mode=session.PROPOSAL_FAILED)
+                            except CouncilError as exc:
+                                result.setdefault("warnings", []).append(exc.message)
+                            raise
                     state.save(agent, returned, model=result.get("model"), title=args.title,
                                council_id=council, mode="native" if native else mode)
         except EXPECTED as exc:

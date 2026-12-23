@@ -161,6 +161,50 @@ class NativeTests(unittest.TestCase):
             self.assertFalse(result["success"])
             self.assertEqual(result["error"]["code"], error)
 
+    def test_update_notice_preserves_verified_response(self):
+        for agent, output, response in (("claude", claude_output(), "label"),
+                                        ("antigravity", agy_output(), "label\n")):
+            with self.subTest(agent=agent):
+                output.stderr = (b"Warning: a new version is available\nWARNING: New version is available.\n"
+                                 b"Update available: 1.2.3 -> 1.2.4\n")
+                result, _, _ = self.invoke(agent, output)
+                self.assertTrue(result["success"], result)
+                self.assertEqual(result["response"], response)
+                self.assertEqual(result["warnings"].count("A new native CLI version is available."), 1)
+                self.assertIsNone(result["error"])
+
+    def test_update_notice_does_not_mask_other_stderr(self):
+        notice = b"Warning: a new version is available\n"
+        for diagnostic, code in (
+                (b"Warning: --restricted has no effect", "unsupported"),
+                (b"Warning: permission denied for private path", "permission_denied"),
+                (b"Error: quota exceeded", "rate_limited"),
+                (b"Error: private detail", "native_error"),
+                (b"Warning: a new version is available; private detail", "native_error")):
+            for stderr in (notice + diagnostic, diagnostic + b"\n" + notice):
+                with self.subTest(stderr=stderr):
+                    output = claude_output()
+                    output.stderr = stderr
+                    result, _, _ = self.invoke("claude", output)
+                    self.assertFalse(result["success"])
+                    self.assertEqual(result["error"]["code"], code)
+                    self.assertIsNone(result["response"])
+                    self.assertEqual(result["warnings"], [])
+                    self.assertNotIn("private", json.dumps(result))
+
+    def test_update_notice_does_not_bypass_stream_verification(self):
+        for output, code in (
+                (events(FIXTURES["claude_init"]), "parse_error"),
+                (events(FIXTURES["claude_init"], FIXTURES["claude_json"], code=1), "native_error"),
+                (events(dict(FIXTURES["claude_init"], tools=["Read"]), FIXTURES["claude_json"]),
+                 "unexpected_permissions"),
+                (claude_output(permission_denials=[{"tool_name": "Read"}]), "permission_denied")):
+            output.stderr = b"Warning: a new version is available\n"
+            result, _, _ = self.invoke("claude", output)
+            self.assertFalse(result["success"])
+            self.assertEqual(result["error"]["code"], code)
+            self.assertEqual(result["warnings"], [])
+
     def test_cancel_timeout_and_launch_errors(self):
         for exc, status in ((TimeoutError(), "timed_out"), (InterruptedError(), "cancelled"),
                             (OSError("private path"), "failed")):

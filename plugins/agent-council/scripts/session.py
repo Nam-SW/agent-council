@@ -11,6 +11,7 @@ from scripts.errors import CouncilError
 
 
 AGENTS = {"claude", "antigravity"}
+PROPOSAL_FAILED = "proposal_failed"
 
 
 def home() -> Path:
@@ -180,6 +181,8 @@ class State:
                     """, (self.workspace, agent, council_id, session_id)).fetchone()
                 if linked is not None:
                     raise CouncilError("session_council_mismatch", "The council already has a session for this agent.")
+            if existing and mode == PROPOSAL_FAILED:
+                return
             now = time.time_ns()
             connection.execute("""
                 INSERT INTO sessions (agent, session_id, workspace, model, title, council_id, mode,
@@ -210,8 +213,8 @@ class State:
         return results
 
     def latest(self, agent, council_id=None):
-        sessions = self.sessions(agent, council_id=council_id)
-        return sessions[0]["session_id"] if sessions else None
+        return next((row["session_id"] for row in self.sessions(agent, council_id=council_id)
+                     if row["mode"] != PROPOSAL_FAILED), None)
 
     def record(self, agent, *, session_id=None, model=None, title=None, council_id=None,
                task_id=None, run_id=None, mode="consult", status="completed", error_code=None,

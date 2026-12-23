@@ -197,6 +197,71 @@ max_debate_rounds = 2
         self.assertEqual(self.run_cli(args)["error"]["code"], "dirty_target")
         self.assertEqual(self.invoke.call_count, 1)
 
+    def test_failed_proposal_preserves_explicit_resume_location(self):
+        previous = self.run_cli("ask --agent claude --trigger explicit")
+        result = self.run_cli("delegate --agent claude --file sample.txt --trigger explicit "
+                              "--council-id rejected --title repair")
+        self.assertEqual(result["error"]["code"], "invalid_proposal")
+        sid = result["session_id"]
+        cwd = self.invoke.call_args.args[1]
+        self.assertNotEqual(cwd, self.root)
+        history = self.run_cli(f"history --session-id {sid}")["items"]
+        self.assertEqual(history[0]["status"], "failed")
+        self.assertEqual(history[0]["error_code"], "invalid_proposal")
+        known = self.run_cli("sessions --query repair")["items"]
+        self.assertEqual(known[0]["session_id"], sid)
+        recent = self.run_cli("continue --agent claude --trigger explicit")
+        self.assertEqual(recent["session_id"], previous["session_id"])
+        count = self.invoke.call_count
+        scoped = self.run_cli("continue --agent claude --trigger explicit --council-id rejected")
+        self.assertEqual(scoped["error"]["code"], "session_not_found")
+        self.assertEqual(self.invoke.call_count, count)
+        resumed = self.run_cli(f"resume --agent claude --trigger explicit {sid}")
+        self.assertTrue(resumed["success"], resumed)
+        self.assertEqual(resumed["session_id"], sid)
+        self.assertEqual(resumed["council_id"], "rejected")
+        self.assertEqual(self.invoke.call_args.args[1], cwd)
+        self.assertEqual(self.invoke.call_args.kwargs["session_id"], sid)
+        recent = self.run_cli("continue --agent claude --trigger explicit --council-id rejected")
+        self.assertEqual(recent["session_id"], sid)
+
+    def test_failed_proposals_do_not_enable_automatic_debate(self):
+        (self.home / "policy.toml").write_text(f"""[[projects]]
+root = '{self.root.as_posix()}'
+agents = ["claude", "antigravity"]
+autonomous = true
+modes = ["consult"]
+max_calls_per_task = 6
+max_debate_rounds = 2
+""", encoding="utf8")
+        tasks = {"claude": {"prompt": "update", "files": ["sample.txt"]},
+                 "antigravity": {"prompt": "update", "files": ["new.txt"]}}
+        result = self.run_cli("delegate --agent both --trigger explicit --task-id t", json.dumps(tasks))
+        self.assertFalse(result["success"])
+        self.assertEqual(len(self.run_cli("sessions")["items"]), 2)
+        debate = self.run_cli(f"debate --trigger auto --task-id t --round-number 1 "
+                              f"--council-id {result['council_id']}",
+                              json.dumps(dict.fromkeys(main.MEMBERS, "recheck")))
+        self.assertEqual(debate["error"]["code"], "session_not_found")
+        self.assertEqual(self.invoke.call_count, 2)
+
+    def test_failed_proposal_does_not_reclassify_existing_session(self):
+        first = self.run_cli("ask --agent claude --trigger explicit --title original")
+        second = self.run_cli("ask --agent claude --trigger explicit")
+        state = session.State(self.root)
+        original = state.ensure_resumable("claude", first["session_id"])
+
+        def duplicate(agent, *args, **opts):
+            result = echo(agent, *args, **opts)
+            result["session_id"] = first["session_id"]
+            return result
+
+        self.invoke.side_effect = duplicate
+        failed = self.run_cli("delegate --agent claude --file sample.txt --trigger explicit --title repair")
+        self.assertEqual(failed["error"]["code"], "invalid_proposal")
+        self.assertEqual(state.ensure_resumable("claude", first["session_id"]), original)
+        self.assertEqual(state.latest("claude"), second["session_id"])
+
     def test_overlapping_assignments(self):
         tasks = {a: {"prompt": "x", "files": ["same.py"]} for a in main.MEMBERS}
         result = self.run_cli("delegate --agent both --trigger explicit", json.dumps(tasks))
