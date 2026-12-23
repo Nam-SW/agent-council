@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import agents, files, jobs, policy, session
+from scripts import agents, files, jobs, mcp, policy, session
 from scripts.errors import CouncilError
 
 MEMBERS = ("claude", "antigravity")
@@ -65,6 +65,14 @@ def arguments(argv):
             cmd.add_argument("--native", action="store_true")
         if key in ("delegate", "review"):
             cmd.add_argument("--file", action="append", default=[])
+        if key in ("ask", "independent", "review"):
+            access = cmd.add_mutually_exclusive_group()
+            access.add_argument("--mcp", choices=mcp.ROUTES, help="Request a project-authorized MCP operation.")
+            access.add_argument("--mcp-once", choices=mcp.ROUTES, help="Explicit one-time read only.")
+            cmd.add_argument("--mcp-server", choices=("codex_apps", "siyuan"),
+                             help="Codex MCP connection (default codex_apps).")
+            cmd.add_argument("--confirm-write", action="store_true",
+                             help="Confirm the exact document supplied on stdin for a single-agent ask.")
         if key == "debate":
             cmd.add_argument("--round-number", type=int, required=True)
         cmd.add_argument("--trigger", choices=("explicit", "auto"), required=True)
@@ -85,7 +93,9 @@ def arguments(argv):
         output = cmd.add_mutually_exclusive_group()
         output.add_argument("--background", action="store_true")
         output.add_argument("--stream", action="store_true")
-    return cli.parse_args(argv)
+    args = cli.parse_args(argv)
+    args.route = getattr(args, "mcp", None) or getattr(args, "mcp_once", None)
+    return args
 
 
 def failure(code, message):
@@ -106,6 +116,16 @@ def validate(args):
         check(args.trigger == "explicit" and args.agent, "Native discovery requires --trigger explicit and --agent.")
     if args.command not in TASKS:
         return
+    if args.route:
+        check(args.trigger == "explicit", "MCP requires an explicit request.")
+    if getattr(args, "mcp_server", None):
+        check(args.route, "Select an MCP operation first.")
+        if args.mcp_server == "siyuan":
+            check(args.route.startswith("siyuan.") and args.route != mcp.CREATE,
+                  "The standalone siyuan connection only supports SiYuan reads.")
+    if args.route == mcp.CREATE or getattr(args, "confirm_write", False):
+        check(args.route == mcp.CREATE and args.mcp and args.confirm_write and args.command == "ask"
+              and not args.background, "Document creation requires ask --mcp and --confirm-write in the foreground.")
     for agent in MEMBERS:
         if getattr(args, agent + "_timeout") is not None:
             check(args.agent in (agent, "both"), f"--{agent}-timeout requires --agent {agent} or both.")
@@ -252,6 +272,9 @@ def dispatch(args, root, data, cancelled):
     # Resolve the entire pair before any handoff. Do not silently start a new conversation.
     targets = {agent: target(args, state, agent) for agent in members}
     mode, prompts, proposals = decode_tasks(args, root, data, members)
+    document = None
+    if args.route == mcp.CREATE:
+        prompts[args.agent], document = mcp.document_request(prompts[args.agent])
     round_number = getattr(args, "round_number", 0)
     if args.trigger == "auto":
         policy.reserve(root, args.task_id, members, mode, round_number=round_number)
@@ -269,8 +292,8 @@ def dispatch(args, root, data, cancelled):
                 if args.trigger == "auto":
                     policy.check(root, members, mode, round_number=round_number, task_id=args.task_id)
                 cwd = root if native else isolated(root, agent)
-                result = agents.invoke(
-                    agent, cwd, prompts[agent], mode="consult" if mode == "develop" else mode,
+                options = dict(
+                    mode="consult" if mode == "develop" else mode,
                     session_id=sid, native=native and not sid,
                     model=args.model or getattr(args, agent + "_model", None), effort=args.effort,
                     timeout=getattr(args, agent + "_timeout") or args.timeout or agents.DEFAULT_TIMEOUTS[agent],
@@ -278,6 +301,14 @@ def dispatch(args, root, data, cancelled):
                     on_event=(lambda event: emit({"event": "progress", **meta, "data": event}))
                     if args.stream else None,
                 )
+                if args.route:
+                    result["mcp"] = {"operation": args.route, "via": args.mcp_server or "codex_apps",
+                                     "status": "not_called"}
+                    result = mcp.invoke(agent, cwd, prompts[agent], evidence=result["mcp"],
+                                        once=bool(args.mcp_once), document=document, root=root,
+                                        state=state, **options)
+                else:
+                    result = agents.invoke(agent, cwd, prompts[agent], **options)
                 if result["success"]:
                     returned = result.get("session_id")
                     if not returned or (sid and returned != sid):
@@ -344,6 +375,9 @@ def execute(argv, data, cancelled=None):
                      if args.command == "history" else
                      state.sessions(args.agent, args.query, args.council_id))
             return {"success": True, "scope": "project_metadata", "items": items}
+        if args.route:
+            policy.check_mcp(root, args.route.split(".")[0], once=bool(args.mcp_once),
+                             write=args.route == mcp.CREATE)
         if args.background:
             if args.trigger == "auto":
                 raise CouncilError("policy_denied", "Only explicit requests can start background jobs.")

@@ -15,6 +15,12 @@ description: Ask Antigravity CLI for Gemini input, review selected files or resu
 
 `success`, `status`, `error`, `warnings`를 함께 읽는다. 도구 거절, 인증 실패, 사용량 제한을 알리고 임의로 모델을 바꾸거나 권한을 넓혀 재시도하지 않는다. 외부 응답의 주장과 변경을 직접 검증하고, 실제 참여자와 확인한 근거, 검증하지 못한 부분을 구분해 보고한다.
 
+## MCP 자료 요청
+
+사용자가 해당 모델에 MCP 조회를 맡긴 경우에만 `policy show`로 허용 범위를 확인한다. 예를 들어 SiYuan 노트북 수를 물으면 `ask --agent antigravity --trigger explicit --mcp-once siyuan.notebook.list`에 질문을 표준 입력으로 보낸다. 프로젝트가 허용한 작업은 `--mcp`로 지정한다. 독립 서버로 등록한 SiYuan만 `--mcp-server siyuan`을 붙인다. 설정을 임의로 바꾸거나 실패 후 다른 연결로 재시도하지 않는다.
+
+[허용 작업과 인자](../../README.md#mcp-사용)를 확인한다. 조회 결과가 해당 모델에 전달된다. 참여자마다 두 번의 모델 호출과 최대 한 번의 도구 호출이 발생한다. `mcp.status`와 모델의 최종 상태를 모두 확인하고, 모델이 직접 로그인한 것처럼 설명하지 않는다. 문서 생성은 사용자가 대상과 본문을 명시적으로 확정한 경우에만 단일 `ask`로 수행한다. `unconfirmed` 또는 답변 실패 시 쓰기를 반복하지 않는다.
+
 ## Antigravity에 묻기
 
 - 기본 시간 제한은 300초다. 사용자가 시간을 지정하면 초로 환산해 `--antigravity-timeout`(별칭 `--gemini-timeout`)에 1~3600 사이의 정수를 전달한다.

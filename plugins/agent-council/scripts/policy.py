@@ -11,6 +11,7 @@ from scripts import session
 
 MODES = {"consult", "review"}
 FIELDS = {"root", "autonomous", "agents", "modes", "max_calls_per_task", "max_debate_rounds"}
+MCP_APPS = {"siyuan", "github"}
 
 
 def _directory(path: Path) -> Path:
@@ -75,8 +76,17 @@ def _validate_projects(policy):
         _invalid("expected a projects array")
     projects = []
     for entry in policy["projects"]:
-        if not isinstance(entry, dict) or set(entry) != FIELDS:
+        if isinstance(entry, dict) and set(entry) == {"root", "mcp"}:
+            # MCP access does not imply permission to initiate model calls.
+            entry = dict(entry, autonomous=False, agents=[], modes=[],
+                         max_calls_per_task=0, max_debate_rounds=0)
+        if not isinstance(entry, dict) or set(entry) - {"mcp"} != FIELDS:
             _invalid("unexpected or missing project fields")
+        if "mcp" in entry:
+            access = entry["mcp"]
+            if (not isinstance(access, dict) or not set(access) <= MCP_APPS
+                    or any(v not in ("isolated", "read-only", "read-write") for v in access.values())):
+                _invalid("invalid MCP app or permission")
         if type(entry["autonomous"]) is not bool:
             _invalid("autonomous must be a boolean")
         path = entry["root"]
@@ -104,40 +114,54 @@ def _validate_projects(policy):
     return projects
 
 
-def _denied(reason):
+def _denied(reason, *, unregistered=False):
     return {"autonomous": False, "agents": [], "modes": [], "max_calls_per_task": 0,
-            "max_debate_rounds": 0, "reason": reason}
+            "max_debate_rounds": 0, "reason": reason, "mcp": None if unregistered else {}}
 
 
 def show(root: Path) -> dict:
     """Inspect current policy without accessing an external agent or state DB."""
     root = _directory(root)
-    git_root = _git_root(root)
-    try:
-        if git_root is None or not root.samefile(git_root):
-            return _denied("No confirmed Git workspace root.")
-    except OSError:
-        return _denied("Could not establish the Git workspace identity.")
     path = session.home() / "policy.toml"
     try:
         with path.open("rb") as file:
             policy = tomllib.load(file)
+    except FileNotFoundError:
+        if path.is_symlink():
+            return _denied("The local policy link is broken.")
+        return _denied("No local policy file.", unregistered=True)
+    except (OSError, ValueError, UnicodeError):
+        return _denied("Local policy could not be read or parsed.")
+    try:
         # An empty file and an explicit empty project array both mean opt-out.
         if not policy:
-            return _denied("Workspace is not registered.")
+            return _denied("Workspace is not registered.", unregistered=True)
         projects = _validate_projects(policy)
+        git_root = _git_root(root)
+        if git_root is None or not root.samefile(git_root):
+            return _denied("No confirmed Git workspace root.")
         for project in projects:
             if root.samefile(project["root"]):
                 return {key: project[key] for key in FIELDS if key != "root"} | {
+                    "mcp": project.get("mcp"),
                     "reason": None if project["autonomous"] else "Autonomy disabled for workspace."
                 }
-    except FileNotFoundError:
-        return _denied("No local policy file.")
-    except (OSError, ValueError, UnicodeError):
-        return _denied("Local policy could not be read or parsed.")
+    except OSError:
+        return _denied("Could not establish the Git workspace identity.")
     except CouncilError as exc:
         return _denied(exc.message)
-    return _denied("Workspace is not registered.")
+    return _denied("Workspace is not registered.", unregistered=True)
+
+
+def check_mcp(root, app, *, once, write):
+    """A one-off read cannot override a configured restriction or a broken policy."""
+    access = show(root)["mcp"]
+    if access is None and once and not write and app in MCP_APPS:
+        return
+    level = (access or {}).get(app, "isolated")
+    if level == "read-write" or (level == "read-only" and not write):
+        return
+    raise CouncilError("policy_denied", "MCP access is not authorized for this project and action.")
 
 
 def _check(root, agents, mode, round_number):

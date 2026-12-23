@@ -122,6 +122,70 @@ max_debate_rounds = 1
 
 저장소를 복제해도 설정은 따라가지 않습니다. 항목을 지우거나 `autonomous = false`로 바꾼 뒤 `policy show`로 확인하세요. 설정을 읽을 수 없거나 Git 루트를 확인하지 못하면 자동 호출은 꺼집니다. 개발 위임, 개별 대화 재개, 백그라운드 작업은 계속 명시적인 요청이 필요합니다.
 
+## MCP 사용
+
+Git 프로젝트에서 새 질문이나 리뷰에 필요한 작업 한 가지를 지정합니다. 설치만 해 둔 상태에서는 MCP를 호출하지 않습니다. 예를 들어 아래 명령은 Claude와 Gemini에게 **각각 한 번씩** 노트북 목록 조회를 허용합니다.
+
+```powershell
+'SiYuan 노트북은 모두 몇 개고 몇 개가 열려 있어?' |
+    & $council independent --trigger explicit --mcp-once siyuan.notebook.list
+```
+
+```bash
+printf '%s\n' 'SiYuan 노트북은 모두 몇 개고 몇 개가 열려 있어?' |
+    python3 "$council" independent --trigger explicit --mcp-once siyuan.notebook.list
+```
+
+각 모델이 먼저 요청을 만듭니다. 실행기는 선택한 작업과 인자를 확인하고 Codex의 [앱 서버](https://developers.openai.com/codex/app-server)를 통해 실제 MCP 도구를 호출합니다. 그 결과를 요청한 대화에만 돌려주고 모델이 답합니다. Claude와 Antigravity의 자체 도구는 계속 차단됩니다.
+
+- **연결** — 기본값은 Codex의 `codex_apps`입니다. Codex에 `siyuan`이라는 독립 MCP 서버를 등록했다면 조회에 `--mcp-server siyuan`을 붙일 수 있습니다. 해당 서버가 같은 도구와 `action`을 지원해야 합니다. 실패해도 다른 계정이나 연결로 바꾸지 않습니다.
+- **범위** — `ask`, `independent`, `review`의 명시적 호출만 지원합니다. 모델이 사용할 수 있는 범위는 작업 단위입니다. 검색어나 블록 ID는 모델이 정하므로 연결된 계정이 읽을 수 있는 자료가 검색될 수 있습니다. 특정 노트북에만 접근해야 한다면 원본 서비스에서 권한을 제한하세요.
+- **사용량** — 모델마다 요청과 답변 두 번의 모델 호출, 최대 한 번의 MCP 호출이 같은 시간 제한을 나눠 씁니다. 도구가 반환한 텍스트(최대 64 KiB)는 해당 모델 서비스로 전송되며 대화 기록에 남을 수 있습니다. `continue`나 `resume`으로 이어가도 새 호출 권한은 주어지지 않습니다.
+- **확인** — 참여자별 `mcp.operation`, `mcp.via`, `mcp.status`를 확인하세요. `completed`는 도구 응답을 받았다는 뜻입니다. 모델의 최종 답변 성공 여부는 별도입니다. `unconfirmed`이면 실행 여부를 확인하기 전까지 변경 요청을 반복하지 마세요.
+
+| 작업 | 허용 범위 |
+| --- | --- |
+| `siyuan.notebook.list` | 노트북 목록 |
+| `siyuan.document.list` | 지정한 노트북의 최상위 문서 목록 |
+| `siyuan.document.search_docs` | 제목 검색 |
+| `siyuan.search.fulltext` | 일반 키워드로 본문 검색, 최대 10건 |
+| `siyuan.block.get` | 블록 ID 하나로 조회 |
+| `github.get_repo` | `owner/repo` 형식의 저장소 정보 조회 |
+| `siyuan.document.create` | 호출자가 확정한 내용으로 새 문서 한 건 생성 |
+
+### 프로젝트 권한
+
+별도 설정이 없으면 Git 저장소 밖에서도 `--mcp-once`로 한 번의 조회를 요청할 수 있습니다. 프로젝트별 허용 목록은 `~/.agent-council/policy.toml`에 둡니다. 등록한 프로젝트가 있으면 Git 루트를 확인할 수 있는 곳에서 실행하세요. 이미 해당 프로젝트가 있다면 그 항목에 `[projects.mcp]` 부분만 추가하세요.
+
+```toml
+[[projects]]
+root = "/home/me/my-app"
+
+[projects.mcp]
+siyuan = "read-only"
+github = "isolated"
+```
+
+이제 `--mcp siyuan.notebook.list`로 조회할 수 있습니다. 목록에서 빠진 앱이나 `isolated`로 설정한 앱은 `--mcp-once`로도 호출할 수 없습니다. 자동 협업 설정은 그대로 유지됩니다. `policy show`의 `mcp`가 `null`이면 별도의 허용 목록이 없고, `{}`이면 모든 앱이 차단된 상태입니다.
+
+### 문서 생성
+
+SiYuan에 문서 한 건을 만들려면 `siyuan = "read-write"` 설정과 호출별 `--confirm-write`가 모두 필요합니다. `ask --agent claude --trigger explicit --mcp siyuan.document.create --confirm-write`처럼 한 모델을 지정하고, 승인한 입력을 표준 입력으로 보냅니다. `parentID`가 빈 문자열이면 노트북 최상위에 만듭니다.
+
+```json
+{
+  "prompt": "승인한 회의록을 한 건 생성하고 결과를 알려 줘.",
+  "arguments": {
+    "notebook": "20260101000000-abcdefg",
+    "parentID": "",
+    "title": "회의록",
+    "markdown": "확정한 본문"
+  }
+}
+```
+
+모델은 대상과 내용을 바꿀 수 없습니다. 문서 생성은 `codex_apps`에서만 지원합니다. 수정, 삭제, 백그라운드 쓰기, 임의 SQL과 셸 실행은 허용하지 않습니다.
+
 ## 오래 걸리는 작업
 
 기본 시간 제한은 **Claude Code 180초, Antigravity(Gemini) 300초**입니다. 두 모델을 함께 부르면 각자 시간을 잽니다. 한쪽이 먼저 시간 제한에 걸려도 다른 쪽은 자기 답변을 마칠 수 있습니다.
