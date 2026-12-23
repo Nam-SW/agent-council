@@ -39,6 +39,18 @@ class DistributionTests(unittest.TestCase):
                          {"council", "antigravity", "claude-code"})
         self.assertFalse(self.invoke("policy", "show")["policy"]["autonomous"])
 
+    def test_license_in_marketplace_and_installed_plugin(self):
+        source = Path(__file__).resolve().parents[1]
+        license_text = (source / "LICENSE").read_bytes()
+        marketplace = source.parents[1]
+        if (marketplace / ".agents/plugins/marketplace.json").is_file():
+            self.assertEqual((marketplace / "LICENSE").read_bytes(), license_text)
+        self.assertEqual((self.plugin.parents[1] / "LICENSE").read_bytes(), license_text)
+        self.assertEqual((self.plugin / "LICENSE").read_bytes(), license_text)
+        manifest = json.loads((self.plugin / "plugin.json").read_text("utf-8"))
+        self.assertEqual(manifest["license"], "LicenseRef-MITNC-1.0")
+        self.assertIn(b"SPDX-License-Identifier: LicenseRef-MITNC-1.0", license_text)
+
     def test_real_worker_with_missing_native_cli(self):
         queued = self.invoke("ask", "--agent", "claude", "--trigger", "explicit", "--background")
         for _ in range(30):

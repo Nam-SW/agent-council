@@ -20,7 +20,7 @@ def build(destination):
             "category": "Productivity",
         }],
     }
-    inputs = ["plugin.json", "scripts/*.py", "scripts/*.ps1", "skills/*/SKILL.md",
+    inputs = ["plugin.json", "LICENSE", "scripts/*.py", "scripts/*.ps1", "skills/*/SKILL.md",
               "tools/package.py", "README.md", "PLAN.md", "tests/test_*.py", "tests/fixtures/phase0.json"]
     contents = {".agents/plugins/marketplace.json": (json.dumps(marketplace, indent=2) + "\n").encode()}
     for pattern in inputs:
@@ -28,6 +28,7 @@ def build(destination):
             if path.is_symlink() or not path.resolve().is_relative_to(ROOT):
                 raise ValueError("Refusing linked package content")
             contents[prefix + "/" + path.relative_to(ROOT).as_posix()] = path.read_bytes()
+    contents["LICENSE"] = contents[prefix + "/LICENSE"]
     destination.mkdir(parents=True, exist_ok=True)
     output = destination / f"{name}-{manifest['version']}.zip"
     with ZipFile(output, "w") as archive:
