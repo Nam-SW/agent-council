@@ -48,7 +48,7 @@ codex plugin list --marketplace agent-council-local --json
 
 “클로드와 제미니가 각자 SiYuan 노트북 수를 확인해 줘”처럼 [MCP 조회](plugins/agent-council/README.md#mcp-사용)를 요청할 수도 있습니다. 각 모델이 보낸 요청을 Agent Council이 검사하고, Codex의 연결로 따로 조회해 해당 모델에 결과를 전달합니다. 평소에는 두 모델 모두 도구를 쓸 수 없습니다.
 
-[프로젝트별 자동 호출 설정](plugins/agent-council/README.md#프로젝트별-자동-호출) · [터미널 사용법](plugins/agent-council/README.md) · [설계와 검증 기록](plugins/agent-council/PLAN.md)
+[기본 모델 설정](plugins/agent-council/README.md#기본-모델) · [프로젝트별 자동 호출 설정](plugins/agent-council/README.md#프로젝트별-자동-호출) · [터미널 사용법](plugins/agent-council/README.md) · [설계와 검증 기록](plugins/agent-council/PLAN.md)
 
 ## 라이선스
 

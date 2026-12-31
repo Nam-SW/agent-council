@@ -46,7 +46,21 @@ printf '%s\n' '캐시 만료 직후 두 요청이 동시에 들어오면 DB를 �
 
 결과는 JSON입니다. `results.claude`와 `results.antigravity`에서 각자의 `response`, `session_id`, `warnings`, `error`를 확인하세요. 예를 들어 Claude가 답하고 Gemini가 시간 제한을 넘기면 전체 `status`는 `partial`입니다. 종료 코드는 1이지만 Claude의 답변은 남습니다. 실행기는 실패한 요청을 자동으로 재전송하지 않습니다.
 
-모델은 각 CLI의 기본 설정을 따릅니다. Gemini를 특정하려면 `models --agent antigravity --trigger explicit`으로 사용 가능한 ID를 확인하세요. 한 명만 부를 때는 `--model`, 둘을 부를 때는 `--claude-model`과 `--antigravity-model`로 지정합니다. CLI가 실제 모델명을 알려 주지 않으면 `model`은 `null`입니다.
+### 기본 모델
+
+`models --agent antigravity --trigger explicit --local`은 외부 호출 없이 두 설정을 보여 줍니다. `configured_model`은 Agent Council에 지정한 ID이고 `cli_saved_model`은 [Antigravity의 `/model`로 저장한 이름](https://antigravity.google/docs/cli/reference/)입니다. 저장된 이름이 없으면 `null`입니다. `--local`을 빼면 사용 가능한 모델 목록도 조회합니다.
+
+새 대화에서 특정 모델을 쓰려면 사용자 홈의 `~/.agent-council/config.toml`에 원하는 항목만 추가하세요. Windows에서는 `$HOME\.agent-council\config.toml`입니다. 아래 ID는 예시입니다.
+
+```toml
+[models]
+antigravity = "gemini-4-carbon-low"
+claude = "opus"
+```
+
+한 번만 바꾸려면 한 명을 부를 때 `--model ID`, 두 명을 부를 때 `--claude-model ID`나 `--antigravity-model ID`를 씁니다. 새 대화는 명령행 옵션, 위 설정, 각 CLI의 기본값 순으로 선택합니다. `resume`, `continue`, `debate`는 명령행에서 따로 지정하지 않으면 기존 대화의 모델 선택을 CLI에 맡깁니다.
+
+응답과 `history`, `sessions`의 `requested_model`은 실행기에 전달한 ID나 별칭입니다. `model_source`는 선택 경로(`explicit`, `config`, `cli_default`)이고 `model`은 CLI가 보고한 값입니다. 예를 들어 `opus`로 요청해도 CLI는 전체 모델 ID를 반환할 수 있습니다. CLI가 생략한 값과 이전 기록에 없던 값은 `null`로 남습니다.
 
 ## 대화 이어가기
 

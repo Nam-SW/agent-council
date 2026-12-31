@@ -61,6 +61,15 @@ max_debate_rounds = 0
 {app} = "{access}"
 """, encoding="utf-8")
 
+    def test_model_preference_applies_to_both_mcp_turns(self):
+        (self.home / "config.toml").write_text('[models]\nantigravity="gemini-test"')
+        result = self.run_cli(f"ask --agent antigravity --trigger explicit --mcp-once {READ}")
+        self.assertTrue(result["success"], result)
+        self.assertEqual(result["requested_model"], "gemini-test")
+        self.assertEqual(result["model_source"], "config")
+        self.assertIsNone(result["model"])
+        self.assertEqual([call.kwargs["model"] for call in self.invoke.call_args_list], ["gemini-test"] * 2)
+
     def test_one_time_read_and_continuation(self):
         result = self.run_cli(f"{ASK} --mcp-once {READ}", "Find 한글")
         self.assertTrue(result["success"], result)

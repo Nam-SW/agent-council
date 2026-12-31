@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import agents, files, jobs, mcp, policy, session
+from scripts import agents, files, jobs, mcp, model_settings, policy, session
 from scripts.errors import CouncilError
 
 MEMBERS = ("claude", "antigravity")
@@ -43,7 +43,9 @@ def arguments(argv):
     for key in ("sessions", "history", "models"):
         cmd = cmds.add_parser(key)
         cmd.add_argument("--agent", choices=MEMBERS, required=key == "models")
-        if key != "models":
+        if key == "models":
+            cmd.add_argument("--local", action="store_true", help="Inspect model preferences without calling a CLI.")
+        else:
             cmd.add_argument("--council-id")
             if key == "sessions":
                 cmd.add_argument("--query")
@@ -130,8 +132,9 @@ def validate(args):
         if getattr(args, agent + "_timeout") is not None:
             check(args.agent in (agent, "both"), f"--{agent}-timeout requires --agent {agent} or both.")
     check(not args.title or len(args.title) <= 160, "Use a short, non-sensitive title.")
-    check(not args.model or (not args.model.startswith("-") and not any(c.isspace() for c in args.model)),
-          "Use a model ID.")
+    for key in ("model", "claude_model", "antigravity_model"):
+        value = getattr(args, key, None)
+        check(value is None or agents.MODEL.fullmatch(value), "Use a model ID.")
     for value in (args.task_id, args.council_id):
         if value is not None:
             check(0 < len(value) <= 100 and all(c.isascii() and (c.isalnum() or c in "-_.") for c in value),
@@ -281,6 +284,11 @@ def dispatch(args, root, data, cancelled):
 
     def perform(agent):
         sid, native, council = targets[agent]
+        model = args.model or getattr(args, agent + "_model", None)
+        source = "explicit" if model else "cli_default"
+        if not model and agent in args.defaults:
+            model, source = args.defaults[agent], "config"
+        selection = dict(requested_model=model, model_source=source)
         run_id = str(uuid4())
         meta = dict(agent=agent, task_id=args.task_id, run_id=run_id, council_id=council, mode=mode)
         lock_id = sid or ("*" if native else run_id)
@@ -295,7 +303,7 @@ def dispatch(args, root, data, cancelled):
                 options = dict(
                     mode="consult" if mode == "develop" else mode,
                     session_id=sid, native=native and not sid,
-                    model=args.model or getattr(args, agent + "_model", None), effort=args.effort,
+                    model=model, effort=args.effort,
                     timeout=getattr(args, agent + "_timeout") or args.timeout or agents.DEFAULT_TIMEOUTS[agent],
                     cancelled=cancelled,
                     on_event=(lambda event: emit({"event": "progress", **meta, "data": event}))
@@ -322,18 +330,19 @@ def dispatch(args, root, data, cancelled):
                         except EXPECTED:
                             # The native conversation exists even if its proposal cannot be staged.
                             try:
-                                state.save(agent, returned, model=result.get("model"), title=args.title,
+                                state.save(agent, returned, **selection, model=result.get("model"), title=args.title,
                                            council_id=council, mode=session.PROPOSAL_FAILED)
                             except CouncilError as exc:
                                 result.setdefault("warnings", []).append(exc.message)
                             raise
-                    state.save(agent, returned, model=result.get("model"), title=args.title,
+                    state.save(agent, returned, **selection, model=result.get("model"), title=args.title,
                                council_id=council, mode="native" if native else mode)
         except EXPECTED as exc:
             result.update(as_failure(exc))
-        result.update(meta, trigger=args.trigger)
+        result.update(meta, **selection, trigger=args.trigger)
+        result.setdefault("model", None)
         try:
-            state.record(**meta, session_id=result.get("session_id", sid), title=args.title,
+            state.record(**meta, **selection, session_id=result.get("session_id", sid), title=args.title,
                          model=result.get("model"), status=result["status"],
                          error_code=(result.get("error") or {}).get("code"),
                          duration_ms=result.get("duration_ms"))
@@ -366,7 +375,9 @@ def execute(argv, data, cancelled=None):
         if args.command in ("status", "result", "cancel"):
             return jobs.manage(root, args.command, args.job_id)
         if args.command == "models":
-            return agents.models(args.agent, isolated(root, args.agent))
+            result = (dict(success=True, agent=args.agent, status="completed", warnings=[], error=None)
+                      if args.local else agents.models(args.agent, isolated(root, args.agent)))
+            return model_settings.describe(args.agent, result)
         if args.command == "sessions" and args.native:
             return agents.native_sessions(args.agent, root)
         if args.command in ("history", "sessions"):
@@ -378,6 +389,8 @@ def execute(argv, data, cancelled=None):
         if args.route:
             policy.check_mcp(root, args.route.split(".")[0], once=bool(args.mcp_once),
                              write=args.route == mcp.CREATE)
+        # Leave existing conversations on their native model unless explicitly overridden.
+        args.defaults = {} if args.command in ("resume", "continue", "debate") else model_settings.defaults()
         if args.background:
             if args.trigger == "auto":
                 raise CouncilError("policy_denied", "Only explicit requests can start background jobs.")

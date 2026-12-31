@@ -106,6 +106,72 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual({call.args[0]: call.kwargs["model"] for call in self.invoke.call_args_list},
                          {"claude": "opus", "antigravity": "test"})
 
+    def test_local_model_preferences_are_not_execution_reports(self):
+        args = "models --agent antigravity --trigger explicit --local"
+        path = self.home / ".gemini" / "antigravity-cli" / "settings.json"
+        path.parent.mkdir(parents=True)
+        with patch.object(Path, "home", return_value=self.home), patch.object(main.agents, "models") as discover:
+            for data in (None, {}, {"model": ""}, {"model": "Gemini Carbon (Low)", "other": "private"}):
+                if data is not None:
+                    path.write_text(json.dumps(data), encoding="utf-8-sig")
+                result = self.run_cli(args)
+                self.assertTrue(result["success"], result)
+                self.assertEqual(result["warnings"], [])
+                self.assertIsNone(result["configured_model"])
+                self.assertEqual(result["cli_saved_model"], (data or {}).get("model") or None)
+                self.assertNotIn("private", str(result))
+            (self.home / "config.toml").write_text('[models]\nantigravity = "test-id"')
+            for invalid in ('{"model":', '{"model": 3}', '[]', '{"model":"a\\nb"}'):
+                path.write_text(invalid)
+                result = self.run_cli(args)
+                self.assertIsNone(result["cli_saved_model"])
+                self.assertEqual(result["configured_model"], "test-id")
+                self.assertTrue(result["warnings"])
+            discover.assert_not_called()
+        self.invoke.assert_not_called()
+
+    def test_configured_and_reported_models_are_separate(self):
+        (self.home / "config.toml").write_text('[models]\nclaude = "opus"\nantigravity = "gemini-test"',
+                                               encoding="utf-8-sig")
+
+        def respond(agent, *args, **kwargs):
+            result = echo(agent, *args, **kwargs)
+            if agent == "claude":
+                result["model"] = "claude-opus-test"
+            return result
+
+        self.invoke.side_effect = respond
+        result = self.run_cli("independent --trigger explicit --antigravity-model override")
+        self.assertTrue(result["success"], result)
+        self.assertEqual({call.args[0]: call.kwargs["model"] for call in self.invoke.call_args_list},
+                         {"claude": "opus", "antigravity": "override"})
+        for agent, expected in (("claude", ("opus", "config", "claude-opus-test")),
+                                ("antigravity", ("override", "explicit", None))):
+            for item in (result["results"][agent], self.run_cli("history --agent " + agent)["items"][0],
+                         self.run_cli("sessions --agent " + agent)["items"][0]):
+                self.assertEqual((item["requested_model"], item["model_source"], item["model"]), expected)
+        ask = self.run_cli("ask --agent antigravity --trigger explicit")
+        self.assertEqual(ask["requested_model"], "gemini-test")
+        self.assertEqual(self.invoke.call_args.kwargs["model"], "gemini-test")
+        self.assertIsNone(ask["model"])
+        resumed = self.run_cli("continue --agent antigravity --trigger explicit")
+        self.assertEqual(resumed["model_source"], "cli_default")
+        self.assertIsNone(self.invoke.call_args.kwargs["model"])
+        explicit = self.run_cli("continue --agent antigravity --trigger explicit --model other")
+        self.assertEqual(explicit["requested_model"], "other")
+        self.assertEqual(self.invoke.call_args.kwargs["model"], "other")
+
+    def test_invalid_preferences_stop_before_dispatch(self):
+        with patch.object(main.jobs, "submit") as submit:
+            for bad in ('[bad]', 'models=42', '[models]\nagy="test"', '[models]\nclaude=[]',
+                        '[models]\nantigravity="--help"', '[models]\nantigravity="private text"', '['):
+                (self.home / "config.toml").write_text(bad)
+                result = self.run_cli("independent --trigger explicit --background")
+                self.assertEqual(result["error"]["code"], "invalid_config")
+                self.assertNotIn("private", str(result))
+            submit.assert_not_called()
+        self.invoke.assert_not_called()
+
     def test_timeout_selection_per_agent(self):
         cases = [
             ("", {"claude": 180, "antigravity": 300}),

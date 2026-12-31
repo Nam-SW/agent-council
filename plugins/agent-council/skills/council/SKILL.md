@@ -23,7 +23,7 @@ description: Coordinate Agent Council in Codex for independent Claude and Gemini
 
 ## 협업
 
-두 모델을 따로 지정할 때는 `--claude-model ID --antigravity-model ID`를 사용한다. 모델이 명시되지 않으면 각 CLI의 기본값을 유지하고 결과의 모델명이 확인되지 않은 경우 단정하지 않는다.
+두 모델을 따로 지정할 때는 `--claude-model ID --antigravity-model ID`를 사용한다. 지정이 없으면 실행기가 [기본 모델](../../README.md#기본-모델)을 처리한다. `requested_model`과 `model_source`는 요청값과 선택 경로다. `model`이 비어 있으면 CLI가 모델명을 보고하지 않았다고 알린다.
 
 시간 제한은 Claude Code 180초, Antigravity 300초다. 사용자가 한쪽만 바꾸면 해당 옵션만 쓴다. 예를 들어 “제미니만 10분까지 기다려 줘”는 `--gemini-timeout 600`이다. `--claude-timeout`과 `--antigravity-timeout`(별칭 `--gemini-timeout`)은 공통 `--timeout`보다 우선한다. 모든 값은 1~3600초 사이의 정수로 전달한다.
 

@@ -52,6 +52,11 @@ class DistributionTests(unittest.TestCase):
         self.assertIn(b"SPDX-License-Identifier: LicenseRef-MITNC-1.0", license_text)
 
     def test_real_worker_with_missing_native_cli(self):
+        home = Path(self.env["HOME"]) / ".agent-council"
+        home.mkdir()
+        (home / "config.toml").write_text('[models]\nclaude="opus"')
+        local = self.invoke("models", "--agent", "claude", "--trigger", "explicit", "--local")
+        self.assertEqual(local["configured_model"], "opus")
         queued = self.invoke("ask", "--agent", "claude", "--trigger", "explicit", "--background")
         for _ in range(30):
             status = self.invoke("status", queued["job_id"])
@@ -61,3 +66,6 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(status["status"], "blocked")
         result = self.invoke("result", queued["job_id"])["result"]
         self.assertEqual(result["error"]["code"], "not_found")
+        self.assertEqual(result["requested_model"], "opus")
+        self.assertEqual(result["model_source"], "config")
+        self.assertIsNone(result["model"])

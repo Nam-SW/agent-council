@@ -115,12 +115,16 @@ class State:
     def __init__(self, root: Path):
         self.workspace = str(root.resolve(strict=True))
         with database() as connection:
+            # Serialize the schema check and migration across concurrent callers.
             connection.executescript("""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS sessions (
                     agent TEXT NOT NULL,
                     session_id TEXT NOT NULL,
                     workspace TEXT NOT NULL,
                     model TEXT,
+                    requested_model TEXT,
+                    model_source TEXT,
                     title TEXT,
                     council_id TEXT,
                     mode TEXT NOT NULL,
@@ -136,6 +140,8 @@ class State:
                     agent TEXT NOT NULL,
                     session_id TEXT,
                     model TEXT,
+                    requested_model TEXT,
+                    model_source TEXT,
                     title TEXT,
                     council_id TEXT,
                     task_id TEXT,
@@ -150,6 +156,11 @@ class State:
                 CREATE INDEX IF NOT EXISTS runs_workspace
                     ON runs (workspace, agent, session_id, council_id, created_at);
             """)
+            for table in ("sessions", "runs"):
+                columns = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+                for column in ("requested_model", "model_source"):
+                    if column not in columns:
+                        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
 
     def _find(self, connection, agent, session_id):
         row = connection.execute(
@@ -166,7 +177,8 @@ class State:
         with database() as connection:
             return self._find(connection, agent, session_id)
 
-    def save(self, agent, session_id, *, model=None, title=None, council_id=None, mode="consult"):
+    def save(self, agent, session_id, *, model=None, requested_model=None, model_source=None,
+             title=None, council_id=None, mode="consult"):
         _identity(agent, session_id)
         with database() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -183,18 +195,27 @@ class State:
                     raise CouncilError("session_council_mismatch", "The council already has a session for this agent.")
             if existing and mode == PROPOSAL_FAILED:
                 return
+            # Metadata-only edits preserve the last invocation. A new invocation
+            # supplies a source even when the CLI omits its model.
+            if existing and model is None and requested_model is None and model_source is None:
+                model = existing["model"]
+                requested_model = existing["requested_model"]
+                model_source = existing["model_source"]
             now = time.time_ns()
             connection.execute("""
-                INSERT INTO sessions (agent, session_id, workspace, model, title, council_id, mode,
-                                      created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO sessions (agent, session_id, workspace, model, requested_model, model_source,
+                                      title, council_id, mode, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (agent, session_id) DO UPDATE SET
-                    model = COALESCE(excluded.model, sessions.model),
+                    model = excluded.model,
+                    requested_model = excluded.requested_model,
+                    model_source = excluded.model_source,
                     title = COALESCE(excluded.title, sessions.title),
                     council_id = COALESCE(excluded.council_id, sessions.council_id),
                     mode = excluded.mode,
                     updated_at = excluded.updated_at
-                """, (agent, session_id, self.workspace, model, title, council_id, mode, now, now))
+                """, (agent, session_id, self.workspace, model, requested_model, model_source,
+                      title, council_id, mode, now, now))
 
     def sessions(self, agent=None, query=None, council_id=None):
         with database() as connection:
@@ -207,7 +228,7 @@ class State:
         results = [dict(row) for row in rows]
         if query:
             query = query.casefold()
-            fields = ("title", "council_id", "session_id", "model")
+            fields = ("title", "council_id", "session_id", "model", "requested_model")
             results = [row for row in results
                        if any(query in (row[field] or "").casefold() for field in fields)]
         return results
@@ -216,23 +237,27 @@ class State:
         return next((row["session_id"] for row in self.sessions(agent, council_id=council_id)
                      if row["mode"] != PROPOSAL_FAILED), None)
 
-    def record(self, agent, *, session_id=None, model=None, title=None, council_id=None,
-               task_id=None, run_id=None, mode="consult", status="completed", error_code=None,
-               duration_ms=None):
+    def record(self, agent, *, session_id=None, model=None, requested_model=None, model_source=None,
+               title=None, council_id=None, task_id=None, run_id=None, mode="consult",
+               status="completed", error_code=None, duration_ms=None):
         """Save per-call status only. Prompt and response bodies stay with the native CLI."""
         with database() as connection:
             connection.execute("""
-                INSERT INTO runs (workspace, agent, session_id, model, title, council_id, task_id,
-                                  run_id, mode, status, error_code, duration_ms, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO runs (workspace, agent, session_id, model, requested_model, model_source,
+                                  title, council_id, task_id, run_id, mode, status, error_code,
+                                  duration_ms, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (workspace, run_id) DO UPDATE SET
                     session_id = COALESCE(excluded.session_id, runs.session_id),
                     model = COALESCE(excluded.model, runs.model),
+                    requested_model = COALESCE(excluded.requested_model, runs.requested_model),
+                    model_source = COALESCE(excluded.model_source, runs.model_source),
                     status = excluded.status,
                     error_code = excluded.error_code,
                     duration_ms = excluded.duration_ms
-                """, (self.workspace, agent, session_id, model, title, council_id, task_id,
-                      run_id, mode, status, error_code, duration_ms, time.time_ns()))
+                """, (self.workspace, agent, session_id, model, requested_model, model_source,
+                      title, council_id, task_id, run_id, mode, status, error_code, duration_ms,
+                      time.time_ns()))
 
     def history(self, agent=None, session_id=None, council_id=None):
         with database() as connection:

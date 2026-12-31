@@ -29,4 +29,4 @@ description: Ask Claude Code, review selected files with Claude, or resume its s
 - `sessions --agent claude --query 검색어`로 현재 프로젝트의 기록을 찾는다. `history --agent claude --session-id UUID`는 실행 메타데이터다. 후보가 모호하면 임의로 정하지 않는다.
 - `resume UUID --agent claude --trigger explicit`은 지정 ID를 사용한다. `continue --agent claude --trigger explicit`은 플러그인의 최근 대화다. CLI 자체 최근 대화는 명시적 지시가 있을 때만 `--native`를 추가한다.
 - 개발을 맡겼다면 `delegate --agent claude --trigger explicit --file src/example.py`처럼 대상 파일을 지정한다. 모델은 전체 파일을 제안한다. 반환된 별도 작업 트리에서 Codex가 변경분과 새 파일을 검사하고 승인 범위 안에서 테스트·통합한다. 사용자의 기존 변경분과 작업 트리를 삭제하지 않는다.
-- 모델 지정은 `--model opus`처럼 해당 CLI의 별칭을 사용한다. 전체 모델 목록 조회는 미지원이다. 인증 만료 시 사용자에게 `claude auth login`을 안내한다.
+- 모델 지정은 `--model opus`처럼 해당 CLI의 별칭을 사용한다. `models --agent claude --trigger explicit --local`은 [기본 모델](../../README.md#기본-모델) 설정을 보여 준다. 요청한 별칭(`requested_model`)과 CLI가 보고한 모델(`model`)을 구분한다. 전체 모델 목록 조회는 미지원이다. 인증 만료 시 사용자에게 `claude auth login`을 안내한다.

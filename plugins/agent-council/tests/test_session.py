@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import subprocess
 import sys
@@ -6,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from scripts.errors import CouncilError
-from scripts.session import State
+from scripts.session import State, database
 
 
 class SessionTests(unittest.TestCase):
@@ -82,6 +83,45 @@ class SessionTests(unittest.TestCase):
         self.assertNotIn("prompt", row)
         self.assertNotIn("response", row)
         self.assertEqual(len(self.foreign.history()), 1)
+
+    def test_model_selection_and_report_are_independent_per_invocation(self):
+        selection = dict(requested_model="alias", model_source="config", model="resolved")
+        self.state.save("antigravity", "sid", **selection)
+        self.state.record("antigravity", session_id="sid", run_id="first", **selection)
+        self.state.save("antigravity", "sid", title="Updated title")
+        for row in (self.state.sessions(query="ALIAS")[0], self.state.history()[0]):
+            for key, value in selection.items():
+                self.assertEqual(row[key], value)
+
+        self.state.save("antigravity", "sid", model_source="cli_default")
+        self.state.record("antigravity", session_id="sid", run_id="second", model_source="cli_default")
+        for row in (self.state.sessions()[0], self.state.history()[0]):
+            self.assertEqual(row["model_source"], "cli_default")
+            self.assertIsNone(row["requested_model"])
+            self.assertIsNone(row["model"])
+        self.assertEqual(self.state.history()[1]["model"], "resolved")
+
+    def test_concurrent_upgrade_preserves_legacy_model_data(self):
+        self.state.save("claude", "sid", model="legacy")
+        self.state.record("claude", session_id="sid", run_id="first", model="legacy")
+        with database() as connection:
+            for table in ("sessions", "runs"):
+                connection.execute(f"ALTER TABLE {table} DROP COLUMN requested_model")
+                connection.execute(f"ALTER TABLE {table} DROP COLUMN model_source")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            states = list(pool.map(State, [self.root] * 4))
+        for row in (states[0].sessions()[0], states[1].history()[0]):
+            self.assertEqual(row["model"], "legacy")
+            self.assertIsNone(row["requested_model"])
+            self.assertIsNone(row["model_source"])
+        selection = dict(requested_model="selector", model_source="explicit")
+        states[2].save("claude", "sid", **selection)
+        states[3].record("claude", session_id="sid", run_id="second", status="running", **selection)
+        self.state.record("claude", run_id="second", status="completed")
+        for row in (self.state.sessions()[0], self.state.history()[0]):
+            self.assertEqual(row["requested_model"], "selector")
+            self.assertEqual(row["model_source"], "explicit")
+            self.assertIsNone(row["model"])
 
     def assert_busy(self, agent, session_id, other=None):
         with self.assertRaises(CouncilError) as error:
