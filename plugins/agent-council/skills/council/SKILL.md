@@ -23,6 +23,8 @@ description: Coordinate Agent Council in Codex for independent Claude and Gemini
 
 ## 협업
 
+새 대화의 내장 기본값은 Claude Opus 5.6 Medium과 Gemini Carbon Medium이다. Claude만 추론 수준을 변경할 때는 `--claude-effort high`처럼 지정한다. `requested_effort`는 CLI에 따로 전달한 요청값이다.
+
 두 모델을 따로 지정할 때는 `--claude-model ID --antigravity-model ID`를 사용한다. 지정이 없으면 실행기가 [기본 모델](../../README.md#기본-모델)을 처리한다. `requested_model`과 `model_source`는 요청값과 선택 경로다. `model`이 비어 있으면 CLI가 모델명을 보고하지 않았다고 알린다.
 
 시간 제한은 Claude Code 180초, Antigravity 300초다. 사용자가 한쪽만 바꾸면 해당 옵션만 쓴다. 예를 들어 “제미니만 10분까지 기다려 줘”는 `--gemini-timeout 600`이다. `--claude-timeout`과 `--antigravity-timeout`(별칭 `--gemini-timeout`)은 공통 `--timeout`보다 우선한다. 모든 값은 1~3600초 사이의 정수로 전달한다.

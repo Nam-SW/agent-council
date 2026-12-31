@@ -100,6 +100,40 @@ class RunnerTests(unittest.TestCase):
             self.assertIn("original", call.args[2])
             self.assertNotIn("unrelated", call.args[2])
 
+    def test_builtin_models_and_claude_effort(self):
+        result = self.run_cli("independent --trigger explicit")
+        self.assertTrue(result["success"], result)
+        expected = {"claude": ("claude-opus-5-6", "medium"), "antigravity": ("gemini-4-carbon-medium", None)}
+        self.assertEqual({call.args[0]: (call.kwargs["model"], call.kwargs["effort"])
+                          for call in self.invoke.call_args_list}, expected)
+        for agent, pair in expected.items():
+            local = self.run_cli(f"models --agent {agent} --trigger explicit --local")
+            self.assertEqual((local["default_model"], local["default_effort"]), pair)
+            item = result["results"][agent]
+            self.assertEqual((item["requested_model"], item["requested_effort"]), pair)
+            self.assertIsNone(item["model"])
+            self.assertEqual(item["model_source"], "builtin")
+            self.assertEqual(self.run_cli(f"history --agent {agent}")["items"][0]["model_source"], "builtin")
+
+    def test_effort_overrides_and_resume(self):
+        (self.home / "config.toml").write_text('[effort]\nclaude="high"')
+        for flags, claude, gemini in (("", "high", None), ("--effort low", "low", "low"),
+                                     ("--claude-effort max", "max", None),
+                                     ("--effort low --claude-effort medium", "medium", "low")):
+            self.invoke.reset_mock()
+            result = self.run_cli("independent --trigger explicit " + flags)
+            self.assertTrue(result["success"], result)
+            self.assertEqual({call.args[0]: call.kwargs["effort"] for call in self.invoke.call_args_list},
+                             {"claude": claude, "antigravity": gemini})
+        resumed = self.run_cli("continue --agent claude --trigger explicit")
+        self.assertTrue(resumed["success"], resumed)
+        self.assertIsNone(self.invoke.call_args.kwargs["model"])
+        self.assertIsNone(self.invoke.call_args.kwargs["effort"])
+        self.invoke.reset_mock()
+        invalid = self.run_cli("ask --agent antigravity --trigger explicit --claude-effort low")
+        self.assertEqual(invalid["error"]["code"], "invalid_arguments")
+        self.invoke.assert_not_called()
+
     def test_model_selection_per_agent(self):
         result = self.run_cli("independent --trigger explicit --claude-model opus --antigravity-model test")
         self.assertTrue(result["success"])
@@ -164,7 +198,8 @@ class RunnerTests(unittest.TestCase):
     def test_invalid_preferences_stop_before_dispatch(self):
         with patch.object(main.jobs, "submit") as submit:
             for bad in ('[bad]', 'models=42', '[models]\nagy="test"', '[models]\nclaude=[]',
-                        '[models]\nantigravity="--help"', '[models]\nantigravity="private text"', '['):
+                        '[models]\nantigravity="--help"', '[models]\nantigravity="private text"', '[',
+                        'effort=1', '[effort]\nclaude="bad"', '[effort]\nclaude=[]', '[effort]\nagy="low"'):
                 (self.home / "config.toml").write_text(bad)
                 result = self.run_cli("independent --trigger explicit --background")
                 self.assertEqual(result["error"]["code"], "invalid_config")

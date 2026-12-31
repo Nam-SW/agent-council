@@ -85,7 +85,9 @@ def arguments(argv):
         if multiple:
             cmd.add_argument("--claude-model")
             cmd.add_argument("--antigravity-model")
-        cmd.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"))
+        cmd.add_argument("--effort", choices=sorted(agents.EFFORT))
+        cmd.add_argument("--claude-effort", choices=sorted(agents.EFFORT),
+                         help="Override --effort for Claude Code only.")
         cmd.add_argument("--timeout", type=timeout_seconds, metavar="SECONDS",
                          help="Shared limit per participant (1..3600 seconds).")
         cmd.add_argument("--claude-timeout", type=timeout_seconds, metavar="SECONDS",
@@ -131,6 +133,8 @@ def validate(args):
     for agent in MEMBERS:
         if getattr(args, agent + "_timeout") is not None:
             check(args.agent in (agent, "both"), f"--{agent}-timeout requires --agent {agent} or both.")
+    check(not args.claude_effort or args.agent in ("claude", "both"),
+          "--claude-effort requires --agent claude or both.")
     check(not args.title or len(args.title) <= 160, "Use a short, non-sensitive title.")
     for key in ("model", "claude_model", "antigravity_model"):
         value = getattr(args, key, None)
@@ -284,10 +288,10 @@ def dispatch(args, root, data, cancelled):
 
     def perform(agent):
         sid, native, council = targets[agent]
-        model = args.model or getattr(args, agent + "_model", None)
-        source = "explicit" if model else "cli_default"
-        if not model and agent in args.defaults:
-            model, source = args.defaults[agent], "config"
+        model, source, effort = model_settings.select(
+            agent, args.preferences, args.model or getattr(args, agent + "_model", None),
+            (args.claude_effort or args.effort) if agent == "claude" else args.effort,
+        )
         selection = dict(requested_model=model, model_source=source)
         run_id = str(uuid4())
         meta = dict(agent=agent, task_id=args.task_id, run_id=run_id, council_id=council, mode=mode)
@@ -303,7 +307,7 @@ def dispatch(args, root, data, cancelled):
                 options = dict(
                     mode="consult" if mode == "develop" else mode,
                     session_id=sid, native=native and not sid,
-                    model=model, effort=args.effort,
+                    model=model, effort=effort,
                     timeout=getattr(args, agent + "_timeout") or args.timeout or agents.DEFAULT_TIMEOUTS[agent],
                     cancelled=cancelled,
                     on_event=(lambda event: emit({"event": "progress", **meta, "data": event}))
@@ -339,7 +343,7 @@ def dispatch(args, root, data, cancelled):
                                council_id=council, mode="native" if native else mode)
         except EXPECTED as exc:
             result.update(as_failure(exc))
-        result.update(meta, **selection, trigger=args.trigger)
+        result.update(meta, **selection, requested_effort=effort, trigger=args.trigger)
         result.setdefault("model", None)
         try:
             state.record(**meta, **selection, session_id=result.get("session_id", sid), title=args.title,
@@ -390,7 +394,7 @@ def execute(argv, data, cancelled=None):
             policy.check_mcp(root, args.route.split(".")[0], once=bool(args.mcp_once),
                              write=args.route == mcp.CREATE)
         # Leave existing conversations on their native model unless explicitly overridden.
-        args.defaults = {} if args.command in ("resume", "continue", "debate") else model_settings.defaults()
+        args.preferences = None if args.command in ("resume", "continue", "debate") else model_settings.preferences()
         if args.background:
             if args.trigger == "auto":
                 raise CouncilError("policy_denied", "Only explicit requests can start background jobs.")

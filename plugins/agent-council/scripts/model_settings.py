@@ -8,7 +8,11 @@ from scripts import agents, session
 from scripts.errors import CouncilError
 
 
-def defaults():
+DEFAULT_MODELS = {"claude": "claude-opus-5-6", "antigravity": "gemini-4-carbon-medium"}
+DEFAULT_CLAUDE_EFFORT = "medium"
+
+
+def preferences():
     path = session.home() / "config.toml"
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
@@ -19,14 +23,33 @@ def defaults():
     except (OSError, ValueError, RecursionError) as exc:
         raise CouncilError("invalid_config", "Cannot read Agent Council config.toml as TOML.") from exc
     models = config.get("models", {})
-    if (set(config) - {"models"} or not isinstance(models, dict) or set(models) - session.AGENTS
+    if (set(config) - {"models", "effort"} or not isinstance(models, dict) or set(models) - session.AGENTS
             or any(not isinstance(v, str) or not agents.MODEL.fullmatch(v) for v in models.values())):
         raise CouncilError("invalid_config", "Expected model IDs under [models] for claude or antigravity.")
-    return models
+    effort = config.get("effort", {})
+    if (not isinstance(effort, dict) or set(effort) - {"claude"}
+            or any(not isinstance(v, str) or v not in agents.EFFORT for v in effort.values())):
+        raise CouncilError("invalid_config", "Expected a Claude effort level under [effort].")
+    return config
+
+
+def select(agent, config, model=None, effort=None):
+    # Resumed sessions have no defaults. Leave their selection to the native CLI.
+    source = "explicit" if model else "cli_default"
+    if config is not None:
+        models = config.get("models", {})
+        if not model:
+            model = models.get(agent, DEFAULT_MODELS[agent])
+            source = "config" if agent in models else "builtin"
+        if agent == "claude" and not effort:
+            effort = config.get("effort", {}).get("claude", DEFAULT_CLAUDE_EFFORT)
+    return model, source, effort
 
 
 def describe(agent, result):
-    result["configured_model"] = defaults().get(agent)
+    config = preferences()
+    result["configured_model"] = config.get("models", {}).get(agent)
+    result["default_model"], result["model_source"], result["default_effort"] = select(agent, config)
     if agent != "antigravity":
         return result
     result["cli_saved_model"] = None
