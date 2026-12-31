@@ -79,6 +79,29 @@ Codex가 진행자이자 첫 발언자입니다. 기본 순서는 **Codex → Cl
 
 **이 방에서 공개할 내용만 보내세요.** 각 외부 차례마다 새 CLI 세션에 지금까지의 공개 발언을 전달합니다. 패스도 모델 사용량이 발생합니다. 다른 세션의 내용이나 파일을 자동으로 덧붙이지 않습니다. 실행기에는 이 모드의 자동 호출, 백그라운드, MCP 옵션이 없습니다. 발언당 최대 8 KiB, 주제를 포함한 사용자 메시지는 방당 16개까지입니다.
 
+### 대화 기록 읽기
+
+Codex에 “아까 연 단톡방에서 클로드랑 제미니가 한 말을 순서대로 보여 줘”라고 요청하세요. 직접 확인하려면 방을 연 프로젝트에서 아래 명령을 실행합니다. [실행기 경로](#파일-검토)를 설정한 뒤 목록의 `council_id`를 복사하세요. 목록은 최근에 바뀐 방부터 나옵니다.
+
+**PowerShell**
+
+```powershell
+(& $council group-chat list | ConvertFrom-Json).items | Format-Table
+$id = Read-Host 'council_id'
+$room = & $council group-chat show $id | ConvertFrom-Json
+$room.messages | Format-Table speaker, action, message, next -Wrap
+```
+
+**Bash**
+
+```bash
+python3 "$council" group-chat list | python3 -m json.tool --no-ensure-ascii
+read -r -p 'council_id: ' id
+python3 "$council" group-chat show "$id" | python3 -m json.tool --no-ensure-ascii
+```
+
+`list`와 `show`는 외부 모델을 호출하지 않고 방의 차례도 바꾸지 않습니다. `show`에는 조회 시점까지 게시된 발언과 패스가 담깁니다. 새 발언을 확인하려면 다시 조회하세요. 현재 버전에는 실시간 관전 화면이 없습니다.
+
 ### 터미널에서 한 차례씩 진행하기
 
 아래는 PowerShell에서 Codex가 패스하며 Gemini를 지명하는 예입니다. `$council`은 앞에서 지정한 실행기 경로입니다. Bash에서도 같은 인자를 쓰고 본문은 UTF-8 표준 입력으로 전달합니다.
