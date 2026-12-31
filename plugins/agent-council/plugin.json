@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agent-council",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "license": "LicenseRef-MITNC-1.0",
-  "description": "Ask Claude Code or Antigravity from Codex, compare independent answers, and review scoped changes in separate Git worktrees."
+  "description": "Moderate a group chat with Claude Code and Antigravity from Codex, compare independent answers, and review scoped changes in separate Git worktrees."
 }

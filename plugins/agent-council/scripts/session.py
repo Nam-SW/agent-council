@@ -5,6 +5,7 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import time
 
 from scripts.errors import CouncilError
@@ -18,13 +19,34 @@ def home() -> Path:
     return Path.home() / ".agent-council"
 
 
+def _private_file(path):
+    """A home created earlier for config.toml may allow other users to traverse it."""
+    parent = path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid() or parent.st_mode & 0o022):
+        raise CouncilError("state_error", "Group chat requires a private, user-owned Agent Council directory.")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise CouncilError("state_error", "Group chat requires an unlinked, user-owned database.")
+        if info.st_mode & 0o077:
+            os.fchmod(fd, 0o600)
+            if os.fstat(fd).st_mode & 0o077:
+                raise CouncilError("state_error", "Cannot restrict access to the group chat database.")
+    finally:
+        os.close(fd)
+
+
 @contextmanager
-def database():
+def database(*, private=False):
     """Open the local database and close the connection on every exit."""
     try:
         directory = home()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        connection = sqlite3.connect(directory / "state.sqlite3", timeout=10)
+        path = directory / "state.sqlite3"
+        if private and os.name == "posix":
+            _private_file(path)
+        connection = sqlite3.connect(path, timeout=10)
     except (OSError, sqlite3.Error) as exc:
         raise CouncilError("state_error", "Could not open the local council database.") from exc
     try:

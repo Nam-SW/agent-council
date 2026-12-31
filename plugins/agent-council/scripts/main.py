@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 if __package__ in ("", None):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import agents, files, jobs, mcp, model_settings, policy, session
+from scripts import agents, files, group_chat, jobs, mcp, model_settings, policy, session
 from scripts.errors import CouncilError
 
 MEMBERS = ("claude", "antigravity")
@@ -37,6 +37,7 @@ def timeout_seconds(value):
 def arguments(argv):
     cli = Parser(description=__doc__, allow_abbrev=False)
     cmds = cli.add_subparsers(dest="command", required=True)
+    group_chat.register(cmds, timeout_seconds)
     cmds.add_parser("policy").add_argument("action", choices=["show"])
     for key in ("status", "cancel", "result"):
         cmds.add_parser(key).add_argument("job_id")
@@ -376,6 +377,8 @@ def execute(argv, data, cancelled=None):
             return {"success": True, "workspace": str(root), "policy": policy.show(root)}
         if os.environ.get("AGENT_COUNCIL_DEPTH", "0") != "0":
             raise CouncilError("recursion_blocked", "Nested calls are disabled.")
+        if args.command == "group-chat":
+            return group_chat.execute(args, root, data, isolated, cancelled)
         if args.command in ("status", "result", "cancel"):
             return jobs.manage(root, args.command, args.job_id)
         if args.command == "models":
@@ -414,7 +417,7 @@ def main():
         args = arguments(argv)
         validate(args)
         data = b""
-        if args.command in TASKS:
+        if args.command in TASKS or getattr(args, "chat_action", None) in group_chat.INPUT_ACTIONS:
             check(not sys.stdin.isatty(), "Provide UTF-8 input by pipe or redirection.")
             data = sys.stdin.buffer.read(MAX_INPUT + 1)
             check(0 < len(data) <= MAX_INPUT, "Provide 1 byte to 1 MiB on stdin.")

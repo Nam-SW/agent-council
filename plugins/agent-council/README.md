@@ -2,7 +2,7 @@
 
 Codex에서 쓸 때는 새 대화에서 `$agent-council:council`을 선택하고 검토할 파일과 질문을 함께 적으세요. 터미널에서 같은 요청을 보내거나 지난 대화를 찾을 때는 아래 실행기를 씁니다.
 
-[로컬 설치](#로컬-설치) · [파일 검토](#파일-검토) · [대화 이어가기](#대화-이어가기) · [수정 맡기기](#수정-맡기기) · [자동 호출](#프로젝트별-자동-호출) · [진단](#설치-확인과-테스트)
+[로컬 설치](#로컬-설치) · [파일 검토](#파일-검토) · [단톡방](#단톡방) · [대화 이어가기](#대화-이어가기) · [수정 맡기기](#수정-맡기기) · [자동 호출](#프로젝트별-자동-호출) · [진단](#설치-확인과-테스트)
 
 ## 로컬 설치
 
@@ -68,6 +68,50 @@ claude = "medium"
 `models --agent antigravity --trigger explicit --local`은 외부 호출 없이 다음 대화의 기본값(`default_model`, `default_effort`)과 사용자 설정(`configured_model`)을 보여 줍니다. `cli_saved_model`은 [Antigravity의 `/model`로 저장한 이름](https://antigravity.google/docs/cli/reference/)입니다. `--local`을 빼면 사용 가능한 모델 목록도 조회합니다. Claude 설정은 `models --agent claude --trigger explicit --local`로 확인하세요.
 
 응답과 `history`, `sessions`의 `requested_model`은 실행기에 전달한 ID나 별칭입니다. `model_source`는 선택 경로(`explicit`, `config`, `builtin`, `cli_default`)이고 `model`은 CLI가 보고한 값입니다. 응답의 `requested_effort`는 CLI에 별도로 요청한 추론 수준입니다. Gemini Carbon Medium처럼 ID만 전달하면 이 필드는 `null`입니다.
+
+## 단톡방
+
+> 클로드랑 제미니 불러서 단톡방 열어 줘. 오프라인에서 메모를 동시에 수정하면 어떻게 합칠지 두 라운드만 이야기해 봐. 각자 한 말도 보여 줘.
+
+Codex가 진행자이자 첫 발언자입니다. 기본 순서는 **Codex → Claude → Gemini**입니다. 앞서 나온 얘기와 같으면 패스할 수 있고, 발언하거나 패스하면서 다른 한 사람을 지명할 수도 있습니다. 두 번 연속 지명하면 다음 차례는 가장 오래 기다린 사람에게 돌아갑니다. 자기 지명은 허용하지 않습니다.
+
+한 라운드는 패스를 포함한 세 차례입니다. 1~5라운드로 정할 수 있으며 기본은 5라운드입니다. 새 발언 없이 세 사람 모두 패스하거나 정해 둔 횟수를 채우면 끝납니다. 사용자가 질문을 받으면 진행을 멈추고, 답변을 올릴 때 다음 사람을 정할 수 있습니다. 사용자의 추가 발언은 차례를 소모하거나 한도를 초기화하지 않습니다.
+
+**이 방에서 공개할 내용만 보내세요.** 각 외부 차례마다 새 CLI 세션에 지금까지의 공개 발언을 전달합니다. 패스도 모델 사용량이 발생합니다. 다른 세션의 내용이나 파일을 자동으로 덧붙이지 않습니다. 실행기에는 이 모드의 자동 호출, 백그라운드, MCP 옵션이 없습니다. 발언당 최대 8 KiB, 주제를 포함한 사용자 메시지는 방당 16개까지입니다.
+
+### 터미널에서 한 차례씩 진행하기
+
+아래는 PowerShell에서 Codex가 패스하며 Gemini를 지명하는 예입니다. `$council`은 앞에서 지정한 실행기 경로입니다. Bash에서도 같은 인자를 쓰고 본문은 UTF-8 표준 입력으로 전달합니다.
+
+```powershell
+$room = '회의실 이름을 하나씩 추천해 줘.' |
+    & $council group-chat start --trigger explicit --max-rounds 1 | ConvertFrom-Json
+$id = $room.council_id
+$room = '{"action":"pass","next":"gemini"}' |
+    & $council group-chat say $id --revision $room.revision --trigger explicit | ConvertFrom-Json
+$room = & $council group-chat next $id --revision $room.revision --trigger explicit | ConvertFrom-Json
+$room.messages | Format-Table speaker, action, message, next -Wrap
+```
+
+아래 명령 앞에 `group-chat`을 붙입니다. 변경 명령에는 `--trigger explicit`과 가장 최근 응답의 `--revision N`이 필요합니다. 최상위 `next`가 실제 다음 사람입니다. 각 메시지의 `next`는 그 사람이 요청한 지명입니다.
+
+| 명령 | 동작 |
+| --- | --- |
+| `list`, `show ID` | 현재 프로젝트의 방 목록 또는 한 방의 공개 기록을 읽습니다. |
+| `say ID` | Codex 차례에 `{"action":"speak","message":"제안"}`, `{"action":"pass"}`, `{"action":"ask_user","message":"질문"}` 중 하나를 보냅니다. 발언과 패스에는 `next`를 붙일 수 있습니다. |
+| `next ID` | Claude나 Gemini 차례에 해당 모델만 한 번 호출합니다. `--timeout 초`로 이번 대기 시간을 지정할 수 있습니다. |
+| `post ID [--to codex\|claude\|gemini]` | 차례 사이에 사용자 메시지를 추가합니다. 기본 수신자는 Codex입니다. |
+| `close ID` | 방을 닫고 기록을 유지합니다. |
+| `forget ID` | 로컬 DB에서 이 방의 공개 대화를 삭제합니다. 실행 이력과 각 CLI의 기록은 별도로 남습니다. |
+
+`active`일 때만 다음 차례를 진행하세요. 실행이 겹치거나 상태 번호가 맞지 않으면 `show ID`로 확인하세요. 단톡방은 일반 대화의 `continue`와 별개입니다. `gemini`는 Antigravity 자리의 이름입니다. 모델 설정을 바꿨다면 메시지의 `model`에서 CLI가 보고한 ID를 확인하세요.
+
+| 상태 | 진행 방법 |
+| --- | --- |
+| `waiting_user` | 사용자 답을 `post`로 전달합니다. 마지막 차례의 질문이면 답을 기록한 뒤 종료합니다. |
+| `paused` | 호출 실패나 잘못된 응답으로 멈췄습니다. 해당 차례는 소모되며 응답은 게시되지 않습니다. 사용자가 계속하겠다고 하면 새 메시지를 `post`로 전달합니다. |
+| `running` | 호출이 끝날 때까지 기다립니다. 실행기를 강제로 종료한 경우 중복 호출을 막기 위해 `close`나 `forget`만 허용합니다. |
+| `completed` | 종료된 방입니다. 한도에 도달한 경우 실패해도 종료합니다. |
 
 ## 대화 이어가기
 
@@ -235,7 +279,7 @@ SiYuan에 문서 한 건을 만들려면 `siyuan = "read-write"` 설정과 호�
 
 ## 로컬에 남는 데이터
 
-`~/.agent-council/state.sqlite3`에는 프로젝트 경로, 제목, 모델, 식별자, 실행 상태와 호출 횟수가 남습니다. 각 CLI의 대화 보관 설정은 별도로 적용됩니다. 백그라운드 작업은 `~/.agent-council/jobs/JOB_ID`에 응답 본문도 저장합니다. 종료 후 24시간이 지나면 다음 작업 제출이나 조회 시 정리합니다.
+`~/.agent-council/state.sqlite3`에는 프로젝트 경로, 제목, 모델, 식별자, 실행 상태와 호출 횟수가 남습니다. **단톡방의 공개 대화 전문은 `forget`으로 지울 때까지 같은 DB에 평문으로 남습니다.** 각 CLI의 대화 보관 설정은 별도로 적용됩니다. 백그라운드 작업은 `~/.agent-council/jobs/JOB_ID`에 응답 본문도 저장합니다. 종료 후 24시간이 지나면 다음 작업 제출이나 조회 시 정리합니다.
 
 일반 호출은 프로젝트별로 분리한 폴더에서 실행합니다. Claude Code는 도구와 MCP 서버 목록이 비었는지 검사합니다. Antigravity에는 파일·명령·MCP·URL 접근을 거부하는 규칙을 전달하지만 완전한 격리를 보장하지 않습니다. 두 CLI 모두 운영체제의 샌드박스를 대신할 수 없습니다.
 

@@ -25,6 +25,9 @@ codex plugin add agent-council@agent-council-local
 | `agent-council:claude-code` | “클로드한테 이 diff에서 빠진 테스트가 있는지 물어봐.” |
 | `agent-council:antigravity` | “제미니랑 아까 하던 캐시 얘기 이어서, 서버가 두 대일 때도 물어봐.” |
 | `agent-council:council` | “클로드와 제미니가 서로 다르게 본 부분만 한 번 더 토론시켜 줘.” |
+| `agent-council:council` | “셋이 [단톡방](plugins/agent-council/README.md#단톡방) 열고 동기화 충돌을 어떻게 처리할지 두 라운드만 이야기해 봐.” |
+
+단톡방에서는 Codex도 발언하고, 세 참여자가 서로의 공개 발언을 읽습니다. 각자 차례를 넘기거나 다음 사람을 지명할 수 있습니다. 대화 전문은 사용자 홈에 저장되고 외부 참여자 차례마다 해당 서비스에 전달됩니다.
 
 <details>
 <summary>비공개 저장소를 찾을 수 없거나 스킬이 보이지 않을 때</summary>

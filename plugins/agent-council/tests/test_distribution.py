@@ -26,9 +26,9 @@ class DistributionTests(unittest.TestCase):
         self.cwd = base / "project"
         self.cwd.mkdir()
 
-    def invoke(self, *args):
+    def invoke(self, *args, data=b"test"):
         result = subprocess.run(
-            [sys.executable, str(self.plugin / "scripts/main.py"), *args], input=b"test",
+            [sys.executable, str(self.plugin / "scripts/main.py"), *args], input=data,
             cwd=self.cwd, env=self.env, capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return json.loads(result.stdout)
@@ -38,6 +38,19 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual({p.parent.name for p in self.plugin.glob("skills/*/SKILL.md")},
                          {"council", "antigravity", "claude-code"})
         self.assertFalse(self.invoke("policy", "show")["policy"]["autonomous"])
+
+    def test_group_chat_survives_process_exit(self):
+        explicit = ["--trigger", "explicit"]
+        room = self.invoke("group-chat", "start", *explicit, data="첫 주제".encode())
+        key = room["council_id"]
+        room = self.invoke("group-chat", "say", key, *explicit, "--revision", str(room["revision"]),
+                           data=b'{"action":"pass","next":"gemini"}')
+        saved = self.invoke("group-chat", "show", key)
+        self.assertEqual(saved["next"], "gemini")
+        self.assertEqual(saved["messages"][0]["message"], "첫 주제")
+        self.assertEqual(saved["messages"][1]["action"], "pass")
+        self.invoke("group-chat", "forget", key, *explicit, "--revision", str(saved["revision"]))
+        self.assertEqual(self.invoke("group-chat", "list")["items"], [])
 
     def test_license_in_marketplace_and_installed_plugin(self):
         source = Path(__file__).resolve().parents[1]
